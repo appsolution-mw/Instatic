@@ -104,22 +104,36 @@ export interface CreateTranslationRunInput {
   createdByUserId: string | null
 }
 
-/** Insert a fresh run in `running` status. */
+/**
+ * Insert a fresh run in `running` status. Returns the created run, or `null`
+ * when a CONCURRENT start for the same locale won the race: the partial unique
+ * index `translation_runs_active_locale_idx` rejects a second `running` row per
+ * locale, and rather than parsing dialect-specific constraint-violation errors
+ * we re-query for the active run — one being present means we lost the race
+ * (the caller answers 409, same as the sequential pre-check); none present
+ * means a genuine insert failure, which is rethrown.
+ */
 export async function createTranslationRun(
   db: DbClient,
   input: CreateTranslationRunInput,
-): Promise<TranslationRun> {
+): Promise<TranslationRun | null> {
   const now = new Date().toISOString()
-  await db`
-    insert into translation_runs (
-      id, locale, mode, status, total, done, failed, error,
-      created_by_user_id, created_at, updated_at, finished_at
-    )
-    values (
-      ${input.id}, ${input.locale}, ${input.mode}, ${'running'}, ${input.total}, ${0}, ${0}, ${null},
-      ${input.createdByUserId}, ${now}, ${now}, ${null}
-    )
-  `
+  try {
+    await db`
+      insert into translation_runs (
+        id, locale, mode, status, total, done, failed, error,
+        created_by_user_id, created_at, updated_at, finished_at
+      )
+      values (
+        ${input.id}, ${input.locale}, ${input.mode}, ${'running'}, ${input.total}, ${0}, ${0}, ${null},
+        ${input.createdByUserId}, ${now}, ${now}, ${null}
+      )
+    `
+  } catch (err) {
+    const active = await getActiveRunForLocale(db, input.locale)
+    if (active) return null
+    throw err
+  }
   const run = await getTranslationRun(db, input.id)
   if (!run) throw new Error('translation run vanished immediately after insert')
   return run

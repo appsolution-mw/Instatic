@@ -29,13 +29,13 @@ beforeEach(async () => {
 
 describe('translation_runs repository', () => {
   it('inserts a running run and reads it back with the mapped shape', async () => {
-    const run = await createTranslationRun(db, {
+    const run = (await createTranslationRun(db, {
       id: 'run-1',
       locale: 'de',
       mode: 'all',
       total: 5,
       createdByUserId: 'u_1',
-    })
+    }))!
     expect(run).toMatchObject({
       id: 'run-1',
       locale: 'de',
@@ -88,6 +88,26 @@ describe('translation_runs repository', () => {
     await finalizeRun(db, 'de1', { status: 'completed', done: 1, failed: 0, error: null })
     expect((await getActiveRunForLocale(db, 'de'))).toBeNull()
     expect((await listRunningRuns(db)).map((r) => r.id)).toEqual(['fr1'])
+  })
+
+  it('reports a lost start race as null instead of throwing (partial unique index)', async () => {
+    const first = await createTranslationRun(db, { id: 'r1', locale: 'de', mode: 'all', total: 1, createdByUserId: null })
+    expect(first).not.toBeNull()
+
+    // Second insert for the SAME locale while r1 is running — the partial
+    // unique index rejects it; the repository maps that to null (→ handler 409).
+    const raced = await createTranslationRun(db, { id: 'r2', locale: 'de', mode: 'all', total: 1, createdByUserId: null })
+    expect(raced).toBeNull()
+    expect(await getTranslationRun(db, 'r2')).toBeNull()
+
+    // A different locale is unaffected by de's active run.
+    const other = await createTranslationRun(db, { id: 'fr1', locale: 'fr', mode: 'all', total: 1, createdByUserId: null })
+    expect(other).not.toBeNull()
+
+    // Once de's run is terminal, a new de run may start again.
+    await finalizeRun(db, 'r1', { status: 'completed', done: 1, failed: 0, error: null })
+    const next = await createTranslationRun(db, { id: 'r3', locale: 'de', mode: 'all', total: 1, createdByUserId: null })
+    expect(next).not.toBeNull()
   })
 
   it('lists recent runs for a locale newest-first', async () => {

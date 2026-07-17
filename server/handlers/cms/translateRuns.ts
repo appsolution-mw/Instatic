@@ -139,14 +139,14 @@ async function createRun(req: Request, db: DbClient): Promise<Response> {
     return badRequest(`Locale "${body.locale}" is the default locale — nothing to translate`)
   }
 
-  // One active run per locale.
-  const active = await getActiveRunForLocale(db, body.locale)
-  if (active) {
-    return jsonResponse(
+  // One active run per locale — fast pre-check for the friendly common case.
+  const runInProgress = (): Response =>
+    jsonResponse(
       { error: `A translation run for "${body.locale}" is already in progress`, code: 'run_in_progress' },
       { status: 409 },
     )
-  }
+  const active = await getActiveRunForLocale(db, body.locale)
+  if (active) return runInProgress()
 
   const total = await countPendingTranslationItems(db, body.locale, body.mode)
   const created = await createTranslationRun(db, {
@@ -156,6 +156,10 @@ async function createRun(req: Request, db: DbClient): Promise<Response> {
     total,
     createdByUserId: user.id,
   })
+  // Two starts racing past the pre-check: the partial unique index rejects the
+  // second insert and the repository reports the lost race as null — same 409
+  // as the sequential path, never a 500.
+  if (!created) return runInProgress()
 
   // Nothing to translate — settle immediately so the UI shows a clean result
   // instead of a run the scheduler must tick once to complete.

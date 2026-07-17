@@ -39,12 +39,16 @@
  *     (no point grinding every item through a provider that is not configured).
  *   • Any other per-item error ⇒ record the first error, continue. The failing
  *     item stays pending and is retried on later ticks, so a transient failure
- *     self-heals while other items make progress.
- *   • A whole tick that makes ZERO forward progress (no item flipped to
- *     `'current'`) while items remain ⇒ the run cannot advance, so it is failed
- *     with `failed = remaining` and the first recorded error. This bounds any
- *     deterministically-failing item to a single stalled tick instead of an
- *     infinite loop, and satisfies "every item in a tick fails ⇒ fail fast".
+ *     self-heals while other items make progress. A run that later COMPLETES
+ *     clears the recorded error — a self-healed transient must not surface as
+ *     a completed-with-error result.
+ *   • A tick where NO item succeeded AND an error was recorded ⇒ the run is
+ *     stuck (only deterministically-failing items remain), so it is failed with
+ *     `failed` = the freshly enumerated remainder. This bounds a failing run to
+ *     a single stalled tick and satisfies "every item fails ⇒ fail fast". The
+ *     stall check is the per-tick SUCCESS COUNT, not a remaining-count
+ *     comparison — an editor adding content mid-tick grows the pending set and
+ *     would otherwise turn a fully-successful tick into a bogus failure.
  *   • Cancellation is honored between items: each item re-reads the run's status
  *     and bails the moment it is no longer `running`.
  *
@@ -272,6 +276,7 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
   }
 
   let firstError: string | null = run.error
+  let succeeded = 0
   const batch = pendingBefore.slice(0, TICK_BATCH_LIMIT)
 
   for (const item of batch) {
@@ -297,6 +302,7 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
           patch: result.patch,
           actorUserId: run.createdByUserId ?? item.row.updatedByUserId ?? '',
         })
+        succeeded += 1
       }
       // A patch-less result means the model returned nothing usable for an item
       // the inventory said had work — treat it as a failure so a stalled tick is
@@ -321,27 +327,45 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
     }
   }
 
-  // Recompute progress from live content state.
+  // Recompute progress from live content state. `done` prefers the per-tick
+  // success count over the remaining-derived value: an editor adding content
+  // mid-run GROWS the pending set, and `total − remaining` would then
+  // undercount (or go negative) even though every batch item succeeded. The
+  // remaining-derived term still participates so external writers flipping
+  // items to 'current' also advance the counter; `total` stays the cap.
   const remainingAfter = (await listPendingTranslationItems(db, run.locale, run.mode)).length
-  const doneAfter = Math.max(doneBefore, run.total - remainingAfter)
+  const doneAfter = Math.min(run.total, Math.max(doneBefore + succeeded, run.total - remainingAfter))
 
   if (remainingAfter === 0) {
-    await finalizeRun(db, run.id, { status: 'completed', done: run.total, failed: 0, error: firstError })
+    // Everything is translated — including any item whose earlier transient
+    // failure self-healed on a later tick. A completed run must not carry that
+    // stale first-error, so it is cleared here.
+    await finalizeRun(db, run.id, { status: 'completed', done: run.total, failed: 0, error: null })
     return
   }
 
-  if (remainingAfter >= remainingBefore) {
-    // Zero forward progress this tick while items remain — the run is stuck
-    // (every attempted item failed). Fail it with what's left outstanding.
+  if (succeeded === 0 && firstError !== null) {
+    // Every attempted item in this tick failed — the run cannot advance, so
+    // fail it now instead of grinding the same errors forever. `failed` is the
+    // freshly ENUMERATED remainder (never a derived count), so it can never
+    // exceed what is actually still untranslated.
     await finalizeRun(db, run.id, {
       status: 'failed',
       done: doneAfter,
       failed: remainingAfter,
-      error: firstError ?? 'Translation run made no progress',
+      error: firstError,
     })
     return
   }
 
-  // Progress made; more work remains — record it and pick up the rest next tick.
+  // Progress made — or a zero-success tick with NO recorded error, which only
+  // happens when the pending set changed under us (external edits mid-tick):
+  // that is growth, not a stall, so the run stays running. Deliberate
+  // trade-off: if a future engine bug ever "succeeded" (patch applied, no
+  // error) without flipping the item's status to 'current', this branch would
+  // re-attempt it forever. `firstError` is what distinguishes the two — a
+  // genuinely failing batch always records an error (throw or null patch),
+  // while externally-grown work records none — so only error-free stalls are
+  // treated as external growth.
   await updateRunProgress(db, run.id, { done: doneAfter, failed: 0, error: firstError })
 }

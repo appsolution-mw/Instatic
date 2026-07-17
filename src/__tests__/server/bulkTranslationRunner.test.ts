@@ -9,7 +9,9 @@
  * lets the next tick skip it.
  *
  * Coverage: start → ticks → complete with counts, cancel between items, per-item
- * failure continues then fails on a stall, and not-configured fast-fail.
+ * failure continues then fails on a stall, external pending-set growth mid-tick
+ * (stays running), a self-healing transient failure (completes with a cleared
+ * error), and not-configured fast-fail.
  */
 import { describe, expect, it, afterEach, beforeEach } from 'bun:test'
 import { createSqliteClient } from '../../../server/db/sqlite'
@@ -141,6 +143,13 @@ async function seedPage(db: DbClient, text: string): Promise<string> {
   return id
 }
 
+/** Start a 'de' run, asserting the create didn't lose a (nonexistent) race. */
+async function startRun(db: DbClient, total: number): Promise<{ id: string }> {
+  const run = await createTranslationRun(db, { id: 'r', locale: 'de', mode: 'all', total, createdByUserId: 'u_op' })
+  if (!run) throw new Error('unexpected lost start race in test')
+  return run
+}
+
 /** Drive the tick until the run is terminal (bounded so a stuck run can't hang). */
 async function runToCompletion(db: DbClient, runId: string, maxTicks = 20): Promise<void> {
   for (let i = 0; i < maxTicks; i++) {
@@ -169,7 +178,7 @@ describe('bulk translation runner — lifecycle', () => {
 
     const total = await countPendingTranslationItems(db, 'de', 'all')
     expect(total).toBe(6)
-    const run = await createTranslationRun(db, { id: 'r', locale: 'de', mode: 'all', total, createdByUserId: 'u_op' })
+    const run = await startRun(db, total)
 
     await runToCompletion(db, run.id)
 
@@ -188,7 +197,7 @@ describe('bulk translation runner — lifecycle', () => {
     await setSiteDefault(db)
     const total = await countPendingTranslationItems(db, 'de', 'all')
     expect(total).toBe(0)
-    const run = await createTranslationRun(db, { id: 'r', locale: 'de', mode: 'all', total, createdByUserId: 'u_op' })
+    const run = await startRun(db, total)
     await tickBulkTranslation(db)
     expect((await getTranslationRun(db, run.id))?.status).toBe('completed')
   })
@@ -204,7 +213,7 @@ describe('bulk translation runner — cancel', () => {
     await setSiteDefault(db)
 
     const total = await countPendingTranslationItems(db, 'de', 'all')
-    const run = await createTranslationRun(db, { id: 'r', locale: 'de', mode: 'all', total, createdByUserId: 'u_op' })
+    const run = await startRun(db, total)
 
     // Cancel the run during the first translate call — the loop must bail before
     // the next item.
@@ -241,7 +250,7 @@ describe('bulk translation runner — per-item failure', () => {
 
     const total = await countPendingTranslationItems(db, 'de', 'all')
     expect(total).toBe(2)
-    const run = await createTranslationRun(db, { id: 'r', locale: 'de', mode: 'all', total, createdByUserId: 'u_op' })
+    const run = await startRun(db, total)
 
     installFetch((body) => (body.includes('FAILME') ? 'FAIL' : { items: [{ id: 'node:h1:text', text: 'Hallo' }] }))
 
@@ -259,6 +268,94 @@ describe('bulk translation runner — per-item failure', () => {
 })
 
 // ---------------------------------------------------------------------------
+// External growth mid-tick (a successful tick must never read as a stall)
+// ---------------------------------------------------------------------------
+
+describe('bulk translation runner — external pending-set growth', () => {
+  it('keeps a fully-successful tick running when an editor adds >= batch-size items mid-tick', async () => {
+    // 4 pages = exactly one batch; total is stamped before the growth.
+    for (let i = 0; i < 4; i++) await seedPage(db, 'Hello')
+    await setSiteDefault(db)
+
+    const total = await countPendingTranslationItems(db, 'de', 'all')
+    expect(total).toBe(4)
+    const run = await startRun(db, total)
+
+    // During the FIRST translate call, an "editor" seeds 4 more pages — the
+    // pending set after the tick (4 new) is not smaller than before it (4 old),
+    // which the old remaining-count stall check misread as zero progress.
+    let grown = false
+    installFetch(
+      () => ({ items: [{ id: 'node:h1:text', text: 'Hallo' }] }),
+      async () => {
+        if (!grown) {
+          grown = true
+          for (let i = 0; i < 4; i++) await seedPage(db, 'Hello')
+        }
+      },
+    )
+
+    await tickBulkTranslation(db)
+
+    // Every batch item succeeded → the run STAYS RUNNING with honest counts,
+    // not failed-with-done=0.
+    const state = await getTranslationRun(db, run.id)
+    expect(state?.status).toBe('running')
+    expect(state?.done).toBe(4)
+    expect(state?.failed).toBe(0)
+    expect(state?.error).toBeNull()
+
+    // Subsequent ticks drain the externally-added pages and complete.
+    await runToCompletion(db, run.id)
+    const final = await getTranslationRun(db, run.id)
+    expect(final?.status).toBe('completed')
+    expect(final?.done).toBe(4) // capped at the total stamped at start
+    expect(final?.failed).toBe(0)
+    expect(await countPendingTranslationItems(db, 'de', 'all')).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Transient failure that self-heals
+// ---------------------------------------------------------------------------
+
+describe('bulk translation runner — transient failure', () => {
+  it('records the error while running, then completes with a NULL error once it self-heals', async () => {
+    await seedPage(db, 'Hello')
+    await seedPage(db, 'FLAKY') // fails on the first provider call only
+    await setSiteDefault(db)
+
+    const total = await countPendingTranslationItems(db, 'de', 'all')
+    expect(total).toBe(2)
+    const run = await startRun(db, total)
+
+    let flaked = false
+    installFetch((body) => {
+      if (body.includes('FLAKY') && !flaked) {
+        flaked = true
+        return 'FAIL'
+      }
+      return { items: [{ id: 'node:h1:text', text: 'Hallo' }] }
+    })
+
+    // Tick 1: the good page succeeds, the flaky one records the run's error.
+    await tickBulkTranslation(db)
+    const mid = await getTranslationRun(db, run.id)
+    expect(mid?.status).toBe('running')
+    expect(mid?.done).toBe(1)
+    expect(mid?.error).toBeString()
+
+    // Tick 2: the flaky page succeeds → completed, stale error CLEARED.
+    await tickBulkTranslation(db)
+    const final = await getTranslationRun(db, run.id)
+    expect(final?.status).toBe('completed')
+    expect(final?.done).toBe(2)
+    expect(final?.failed).toBe(0)
+    expect(final?.error).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Not-configured fast-fail
 // ---------------------------------------------------------------------------
 
@@ -269,7 +366,7 @@ describe('bulk translation runner — not configured', () => {
     installFetch(() => ({ items: [{ id: 'node:h1:text', text: 'Hallo' }] }))
 
     const total = await countPendingTranslationItems(db, 'de', 'all')
-    const run = await createTranslationRun(db, { id: 'r', locale: 'de', mode: 'all', total, createdByUserId: 'u_op' })
+    const run = await startRun(db, total)
 
     await tickBulkTranslation(db)
 
