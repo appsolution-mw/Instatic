@@ -223,6 +223,7 @@ export async function handleImportRoute(
           publishedAt: row.publishedAt,
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
+          localizations: row.localizations,
         }
         await replaceDataRow(tx, input)
         rowsInserted++
@@ -286,6 +287,7 @@ export async function handleImportRoute(
           publishedAt: row.publishedAt,
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
+          localizations: row.localizations,
         }
         const inserted = await insertDataRowIfAbsent(tx, input)
         if (inserted) {
@@ -347,6 +349,7 @@ export async function handleImportRoute(
           publishedAt: row.publishedAt,
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
+          localizations: row.localizations,
         }
         await upsertDataRow(tx, input)
         if (existingRowIds.has(row.id)) {

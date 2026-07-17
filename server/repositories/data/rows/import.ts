@@ -11,6 +11,7 @@
  */
 import type { DbClient } from '../../../db/client'
 import type { DataRowCells, DataRowStatus } from '@core/data/schemas'
+import type { RowLocalizations } from '@core/page-tree'
 
 export interface DataRowImportInput {
   id: string
@@ -21,6 +22,14 @@ export interface DataRowImportInput {
   publishedAt: string | null
   createdAt: string | null
   updatedAt: string | null
+  /**
+   * Per-locale translation overrides. Unlike a draft save (which leaves
+   * `localizations_json` untouched when omitted), an import REPLACES the row,
+   * so an absent value is written as NULL — a restore must not keep a replaced
+   * row's stale translations. The exporter always carries this field for
+   * translated rows.
+   */
+  localizations?: RowLocalizations
 }
 
 /**
@@ -36,11 +45,11 @@ export async function upsertDataRow(
   await db`
     insert into data_rows (
       id, table_id, cells_json, slug, status,
-      published_at, created_at, updated_at
+      published_at, created_at, updated_at, localizations_json
     )
     values (
       ${input.id}, ${input.tableId}, ${input.cells}, ${input.slug}, ${input.status},
-      ${input.publishedAt}, ${createdAt}, ${updatedAt}
+      ${input.publishedAt}, ${createdAt}, ${updatedAt}, ${input.localizations ?? null}
     )
     on conflict (id) do update
       set table_id    = excluded.table_id,
@@ -48,7 +57,8 @@ export async function upsertDataRow(
           slug        = excluded.slug,
           status      = excluded.status,
           published_at = excluded.published_at,
-          updated_at  = excluded.updated_at
+          updated_at  = excluded.updated_at,
+          localizations_json = excluded.localizations_json
   `
 }
 
@@ -70,11 +80,11 @@ export async function insertDataRowIfAbsent(
   const { rows } = await db<{ id: string }>`
     insert into data_rows (
       id, table_id, cells_json, slug, status,
-      published_at, created_at, updated_at
+      published_at, created_at, updated_at, localizations_json
     )
     values (
       ${input.id}, ${input.tableId}, ${input.cells}, ${input.slug}, ${input.status},
-      ${input.publishedAt}, ${createdAt}, ${updatedAt}
+      ${input.publishedAt}, ${createdAt}, ${updatedAt}, ${input.localizations ?? null}
     )
     on conflict do nothing
     returning id
@@ -96,11 +106,11 @@ export async function replaceDataRow(
   await db`
     insert into data_rows (
       id, table_id, cells_json, slug, status,
-      published_at, created_at, updated_at
+      published_at, created_at, updated_at, localizations_json
     )
     values (
       ${input.id}, ${input.tableId}, ${input.cells}, ${input.slug}, ${input.status},
-      ${input.publishedAt}, ${createdAt}, ${updatedAt}
+      ${input.publishedAt}, ${createdAt}, ${updatedAt}, ${input.localizations ?? null}
     )
   `
 }
