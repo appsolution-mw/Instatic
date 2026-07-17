@@ -30,77 +30,31 @@ import type {
   AiTool,
   AiToolOutput,
 } from '../../runtime/types'
-import type { AiStreamRequest } from '../types'
-import { parseSseStream, type SseFrame } from './sse'
+import type {
+  AiStreamRequest,
+  ProviderAdapter,
+  TurnToolCall,
+  TurnToolResult,
+} from '../types'
+import { parseSseStream } from './sse'
 import { executeAiTool } from './execTool'
 import { isAbortError, classifyHttpFailure } from './errors'
 
+// The adapter contract (`ProviderAdapter`, `Turn*`, `TurnTranslator`) lives with
+// the rest of the driver contract in `../types` so this runtime module depends on
+// that leaf, not vice-versa. Re-export it here for the drivers + `singleCall`
+// that build adapters against the loop's entrypoint.
+export type {
+  ProviderAdapter,
+  TurnResult,
+  TurnToolCall,
+  TurnToolResult,
+  TurnTranslator,
+  TurnUsage,
+} from '../types'
+
 export const PROVIDER_RETRY_IMAGE_OMITTED =
   '[Earlier attached images omitted after the provider rejected the full conversation context.]'
-
-/** A resolved tool call the model issued this turn. */
-export interface TurnToolCall {
-  readonly id: string
-  readonly name: string
-  readonly input: unknown
-}
-
-/** The result of executing one tool, paired back with its call. */
-export interface TurnToolResult {
-  readonly id: string
-  readonly name: string
-  readonly output: AiToolOutput
-}
-
-/** Per-turn token usage reported by the provider. */
-export interface TurnUsage {
-  readonly promptTokens: number
-  readonly completionTokens: number
-  readonly cacheReadTokens?: number
-  readonly cacheCreationTokens?: number
-  /** Native USD cost, when the provider reports it (OpenRouter). */
-  readonly costUsd?: number
-}
-
-/** What a finished turn yields to the loop. */
-export interface TurnResult<TMessage> {
-  /** True when the model is done (no tool calls / a non-tool stop reason). */
-  readonly stop: boolean
-  /** Tool calls to execute before the next turn. Empty when `stop`. */
-  readonly toolCalls: TurnToolCall[]
-  /**
-   * The provider-native assistant turn to append before the tool results.
-   * Null when there is nothing to append (e.g. a stop turn).
-   */
-  readonly assistantMessage: TMessage | null
-  /** Token usage for this single API call, if reported. */
-  readonly usage: TurnUsage | null
-}
-
-/**
- * Stateful translator for ONE API call. The loop feeds it every SSE frame via
- * `translate` (which yields wire events), then calls `finish` once the stream
- * ends to collect the assistant turn, tool calls, usage, and stop signal.
- */
-export interface TurnTranslator<TMessage> {
-  translate(frame: SseFrame): AiStreamEvent[]
-  finish(): TurnResult<TMessage>
-}
-
-/** The per-provider plumbing the loop needs. `TMessage` is the provider's native message shape. */
-export interface ProviderAdapter<TMessage> {
-  readonly label: string
-  readonly endpoint: string
-  buildHeaders(req: AiStreamRequest): Record<string, string>
-  /** Canonical `AiMessage[]` history → provider-native message array. */
-  mapHistory(req: AiStreamRequest): TMessage[]
-  /** Provider-native messages → the full JSON request body (sets `stream: true`). */
-  buildRequestBody(messages: TMessage[], req: AiStreamRequest): unknown
-  /** Build the tool-result turn appended after the assistant turn. */
-  buildToolResultMessage(results: TurnToolResult[]): TMessage
-  /** Fresh translator for each API call in the loop. */
-  createTurnTranslator(): TurnTranslator<TMessage>
-}
 
 /**
  * Drive the multi-turn loop for one provider. Yields canonical

@@ -356,6 +356,11 @@ export function createResponsesAdapter(
       const promptCacheKey = opts.promptCacheKey?.(req)
       if (promptCacheKey) body.prompt_cache_key = promptCacheKey
       if (req.tools.length > 0) body.tools = buildResponsesTools(req.tools)
+      // One-shot structured call: force the single tool. The Responses API takes
+      // a named-function choice at the top level of `tool_choice`.
+      if (req.forcedToolName) {
+        body.tool_choice = { type: 'function', name: req.forcedToolName }
+      }
       return body
     },
 

@@ -34,7 +34,7 @@ import type {
   AiResolvedCredential,
   AiStreamRequest,
 } from './types'
-import { runToolLoop } from './http/toolLoop'
+import { runToolLoop, type ProviderAdapter } from './http/toolLoop'
 import { createResponsesAdapter } from './responses-shared'
 
 const SUPPORTED_AUTH_MODES: AiAuthMode[] = ['apiKey']
@@ -95,6 +95,10 @@ export const openaiDriver: AiProvider = {
       return
     }
     yield* runToolLoop(openaiAdapter, req)
+  },
+
+  buildAdapter(_credentials: AiResolvedCredential): ProviderAdapter<unknown> {
+    return openaiAdapter
   },
 }
 

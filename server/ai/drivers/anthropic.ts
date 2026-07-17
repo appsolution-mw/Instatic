@@ -84,6 +84,10 @@ export const anthropicDriver: AiProvider = {
     }
     yield* runToolLoop(anthropicAdapter, req)
   },
+
+  buildAdapter(_credentials: AiResolvedCredential): ProviderAdapter<unknown> {
+    return anthropicAdapter
+  },
 }
 
 // ---------------------------------------------------------------------------
@@ -247,6 +251,11 @@ const anthropicAdapter: ProviderAdapter<AnthropicMessage> = {
         // The TypeBox schema IS JSON Schema — pass it straight through.
         input_schema: t.inputSchema,
       }))
+    }
+    // One-shot structured call: force the single tool so the model can't reply
+    // with prose. Anthropic's forcing is a named `tool` choice.
+    if (req.forcedToolName) {
+      body.tool_choice = { type: 'tool', name: req.forcedToolName }
     }
     return body
   },
