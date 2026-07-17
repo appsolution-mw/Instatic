@@ -12,6 +12,11 @@
  *                                   `featuredMediaPath` via a second query
  *                                   against `media_assets` (app code reads the
  *                                   cell value — SQL stays dialect-naive)
+ *   listPublishedDataRowsByRouteBase — every published row under a table's
+ *                                   route base, for locale-aware slug
+ *                                   matching (the translated slug isn't a SQL
+ *                                   column, so the router filters this list
+ *                                   in JS)
  *   getDataRowRedirectByRoute     — resolve a public URL to a redirect target
  *                                   when the URL belongs to a
  *                                   previously-published slug
@@ -334,32 +339,9 @@ export async function listPublishedRowRoutes(db: DbClient): Promise<PublishedRow
   }))
 }
 
-/**
- * Resolve a public URL (tableRouteBase + rowSlug) to the active published
- * version of a data row.
- *
- * `featuredMediaPath` is resolved in app code: first we read
- * `cells.featuredMedia` (via `readFeaturedMediaCell`) from the version's
- * `cells_json`, then — only when a media id is present — we do a second
- * query against `media_assets` for the `public_path`. This keeps the primary
- * query dialect-naive (no JSON-extract functions, no PG-specific operators).
- */
-export async function getPublishedDataRowByRoute(
-  db: DbClient,
-  tableRouteBase: string,
-  rowSlug: string,
-): Promise<PublishedDataRow | null> {
-  const normalizedBase = normalizeRouteBase(tableRouteBase)
-
-  // The author/publisher user-ref joins reuse the shared `userRefColumns` /
-  // `userRefJoin` fragments (the single source, also spliced by the hydrated
-  // data-row SELECT in `rows/mapper.ts`). The publisher join targets
-  // `data_row_versions.published_by_user_id` — the per-version publisher — not
-  // `data_rows.published_by_user_id`. SQL stays dialect-naive (ANSI joins,
-  // positional `placeholder()` binds).
-  const p = (n: number) => placeholder(db.dialect, n)
-  const { rows } = await db.unsafe<PublishedDataRowQueryRow>(
-    `select data_row_versions.id,
+/** Shared SELECT — the join that both `getPublishedDataRowByRoute` and
+ * `listPublishedDataRowsByRouteBase` build on, minus the `where` clause. */
+const PUBLISHED_DATA_ROW_SELECT = `select data_row_versions.id,
            data_row_versions.row_id,
            data_rows.table_id,
            data_tables.slug as table_slug,
@@ -379,25 +361,23 @@ export async function getPublishedDataRowByRoute(
     join data_tables on data_tables.id = data_rows.table_id
     join data_row_versions on data_row_versions.id = data_rows.active_version_id
     ${userRefJoin('author', 'data_rows.author_user_id')}
-    ${userRefJoin('published_by', 'data_row_versions.published_by_user_id')}
-    where data_tables.route_base = ${p(1)}
-      and data_row_versions.slug = ${p(2)}
-      and data_rows.status = 'published'
-      and data_rows.deleted_at is null
-      and data_tables.deleted_at is null
-    limit 1`,
-    [normalizedBase, rowSlug],
-  )
+    ${userRefJoin('published_by', 'data_row_versions.published_by_user_id')}`
 
-  if (!rows[0]) return null
-
-  const queryRow = rows[0]
+/**
+ * Reassemble a `PublishedDataRow` from one `PUBLISHED_DATA_ROW_SELECT` row.
+ * `featuredMediaPath` is resolved in app code: first we read
+ * `cells.featuredMedia` (via `readFeaturedMediaCell`) from the version's
+ * `cells_json`, then — only when a media id is present — we do a second
+ * query against `media_assets` for the `public_path`. This keeps the primary
+ * query dialect-naive (no JSON-extract functions, no PG-specific operators).
+ */
+async function mapPublishedDataRowQueryRow(
+  db: DbClient,
+  queryRow: PublishedDataRowQueryRow,
+): Promise<PublishedDataRow> {
   const cells = queryRow.cells_json
   const localizations = parseRowLocalizations(queryRow.localizations_json)
 
-  // Resolve featuredMediaPath in app code: read the cell value, then do a
-  // second query only when a media id is present. This avoids any
-  // dialect-specific JSON extraction in the primary query.
   const featuredMediaId = readFeaturedMediaCell(cells)
   let featuredMediaPath: string | null = null
 
@@ -434,6 +414,65 @@ export async function getPublishedDataRowByRoute(
     createdAt: isoDate(queryRow.created_at),
     ...(localizations ? { localizations } : {}),
   }
+}
+
+/**
+ * Resolve a public URL (tableRouteBase + rowSlug) to the active published
+ * version of a data row.
+ */
+export async function getPublishedDataRowByRoute(
+  db: DbClient,
+  tableRouteBase: string,
+  rowSlug: string,
+): Promise<PublishedDataRow | null> {
+  const normalizedBase = normalizeRouteBase(tableRouteBase)
+
+  // The author/publisher user-ref joins reuse the shared `userRefColumns` /
+  // `userRefJoin` fragments (the single source, also spliced by the hydrated
+  // data-row SELECT in `rows/mapper.ts`). The publisher join targets
+  // `data_row_versions.published_by_user_id` — the per-version publisher — not
+  // `data_rows.published_by_user_id`. SQL stays dialect-naive (ANSI joins,
+  // positional `placeholder()` binds).
+  const p = (n: number) => placeholder(db.dialect, n)
+  const { rows } = await db.unsafe<PublishedDataRowQueryRow>(
+    `${PUBLISHED_DATA_ROW_SELECT}
+    where data_tables.route_base = ${p(1)}
+      and data_row_versions.slug = ${p(2)}
+      and data_rows.status = 'published'
+      and data_rows.deleted_at is null
+      and data_tables.deleted_at is null
+    limit 1`,
+    [normalizedBase, rowSlug],
+  )
+
+  if (!rows[0]) return null
+  return mapPublishedDataRowQueryRow(db, rows[0])
+}
+
+/**
+ * Every published, non-deleted data row under `tableRouteBase` — the same
+ * join as `getPublishedDataRowByRoute` minus the slug predicate. Used by the
+ * router's secondary-locale row resolution: the translated slug lives in
+ * `localizations_json`, not a SQL column, so the caller matches
+ * `row.localizations?.[locale.code]?.slug` in JS. The result lands in the
+ * Layer B render cache, so this scan runs once per (route base, publish
+ * version), not per request.
+ */
+export async function listPublishedDataRowsByRouteBase(
+  db: DbClient,
+  tableRouteBase: string,
+): Promise<PublishedDataRow[]> {
+  const normalizedBase = normalizeRouteBase(tableRouteBase)
+  const p = (n: number) => placeholder(db.dialect, n)
+  const { rows } = await db.unsafe<PublishedDataRowQueryRow>(
+    `${PUBLISHED_DATA_ROW_SELECT}
+    where data_tables.route_base = ${p(1)}
+      and data_rows.status = 'published'
+      and data_rows.deleted_at is null
+      and data_tables.deleted_at is null`,
+    [normalizedBase],
+  )
+  return Promise.all(rows.map((row) => mapPublishedDataRowQueryRow(db, row)))
 }
 
 export async function getDataRowRedirectByRoute(

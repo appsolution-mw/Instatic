@@ -56,17 +56,37 @@
  *   - Only requests whose canonical query is empty hit the disk path. Junk
  *     params collapse to empty; real `loop_<nodeId>_page` pagination always
  *     falls through so Layer A never serves stale pagination output.
+ *
+ * Locale resolution:
+ *   - `resolvePublicRoute` (and `renderNotFoundResponse`) resolve locale
+ *     FIRST, from the memoised latest site snapshot's `settings.localization`
+ *     (`resolveSiteLocales` + `resolveRequestLocale`, Tasks 1 & 4). No
+ *     published site → the single implicit default locale, identical to the
+ *     pre-localization router.
+ *   - The default locale's lookup is byte-for-byte the original
+ *     single-language logic (`resolveDefaultLocaleRoute`). A secondary,
+ *     published locale matches translated slugs instead
+ *     (`resolveSecondaryLocaleRoute`), honouring each locale's
+ *     `fallback: 'primary' | 'hide'` policy for untranslated content. Layer
+ *     B's cache key needs no locale-specific change: `url.pathname` already
+ *     contains the locale prefix, so different locales can never collide.
+ *   - The resolved `ResolvedLocale` is carried on the `page`/`row`
+ *     resolution variants but not yet threaded into the renderers — that's
+ *     Task 6.
  */
 
 import type { DbClient } from '../db/client'
 import type { PublishedPageSnapshot } from '../repositories/publish'
 import type { PublishedDataRow } from '@core/data/schemas'
+import type { Page, ResolvedLocale, RowLocalizations, SiteDocument, SiteSettings } from '@core/page-tree'
 import { isTemplatePage, resolveNotFoundTemplate } from '@core/templates'
+import { DEFAULT_SITE_SETTINGS, resolveSiteLocales } from '@core/page-tree'
 import {
   getDataRowRedirectByRoute,
   getPublishedDataRowByRoute,
+  listPublishedDataRowsByRouteBase,
 } from '../repositories/data/publish'
-import { getPublishedPageBySlug } from '../repositories/publish'
+import { getPublishedPageBySlug, getPublishedPageSnapshotById } from '../repositories/publish'
 import { applyPublishedHtmlPipeline } from './publishedHtmlPipeline'
 import {
   renderPublishedDataRowTemplate,
@@ -75,9 +95,10 @@ import {
 } from './publicRenderer'
 import { NOT_FOUND_ARTEFACT_URL_PATH, readArtefact } from './staticArtefact'
 import { getOrRender, peek } from './renderCache'
-import { getLatestSnapshotForVersion } from './publishedSnapshotCache'
+import { getLatestSnapshotForVersion, peekLatestSnapshotForVersion } from './publishedSnapshotCache'
 import { getPublishVersion } from './publishState'
 import { canonicalRenderQuery } from './loopPrefetch'
+import { resolveRequestLocale } from './localeRouting'
 
 // ---------------------------------------------------------------------------
 // Path helpers
@@ -120,13 +141,91 @@ function contentRouteFromPath(pathname: string): { tableRouteBase: string; rowSl
  * an old row-slug → new path mapping; the caller emits a 301.
  */
 type PublicRouteResolution =
-  | { kind: 'page'; snapshot: PublishedPageSnapshot }
-  | { kind: 'row'; snapshot: PublishedPageSnapshot; row: PublishedDataRow }
+  | { kind: 'page'; snapshot: PublishedPageSnapshot; locale: ResolvedLocale }
+  | { kind: 'row'; snapshot: PublishedPageSnapshot; row: PublishedDataRow; locale: ResolvedLocale }
   | { kind: 'redirect'; location: string }
   | { kind: 'not-found' }
 
 /**
- * Walk the lookup order for a public URL:
+ * The locale list every consumer of `resolvePublicRoute` derives from the
+ * memoised site snapshot. When no site has been published yet, this falls
+ * back to `resolveSiteLocales(DEFAULT_SITE_SETTINGS)` — the same single
+ * implicit default locale (`basePath: ''`) the pre-localization router
+ * always resolved to, so single-language behaviour is unchanged.
+ */
+function siteLocales(settings: SiteSettings | undefined): ResolvedLocale[] {
+  return resolveSiteLocales(settings ?? DEFAULT_SITE_SETTINGS)
+}
+
+/** True when `localizations` carries any entry at all for `localeCode` — i.e.
+ * the page/row has been translated into this locale (whatever the entry
+ * contains — a slug override, cell overrides, or both). A primary-slug
+ * fallback match only applies to content with NO entry at all: once a page
+ * is translated, its old primary slug is no longer a valid alias for it
+ * under this locale — only the translated slug (or another, genuinely
+ * untranslated page whose primary slug happens to match) is. */
+function hasLocaleEntry(localizations: RowLocalizations | undefined, localeCode: string): boolean {
+  return localizations?.[localeCode] !== undefined
+}
+
+/**
+ * Locate the page a secondary locale's URL resolves to.
+ *
+ * A translated slug always wins over a page whose PRIMARY slug happens to
+ * match the requested inner path — otherwise translating one page's slug to
+ * match another page's primary slug would silently steal that page's URL.
+ * The primary-slug scan itself only considers pages with no translation
+ * entry for this locale at all (see `hasLocaleEntry`) — a page translated to
+ * a DIFFERENT slug is reachable only at that slug, never at its old primary
+ * one. `fallback: true` means the match is a genuinely untranslated page;
+ * callers apply the `fallback: 'hide'` rule against that.
+ */
+function findSecondaryLocalePage(
+  site: SiteDocument,
+  innerSlug: string,
+  localeCode: string,
+): { page: Page; fallback: boolean } | null {
+  const routable = site.pages.filter((page) => !isTemplatePage(page))
+  const translated = routable.find((page) => {
+    const override = page.localizations?.[localeCode]?.slug
+    return typeof override === 'string' && override.trim() !== '' && override === innerSlug
+  })
+  if (translated) return { page: translated, fallback: false }
+  const primary = routable.find(
+    (page) => page.slug === innerSlug && !hasLocaleEntry(page.localizations, localeCode),
+  )
+  return primary ? { page: primary, fallback: true } : null
+}
+
+/**
+ * Locate the data row a secondary locale's row-route resolves to: the
+ * primary-slug lookup runs first (a SQL query). It only counts as a
+ * `fallback` (untranslated-content) match when the row has no translation
+ * entry for this locale at all (see `hasLocaleEntry`) — otherwise we fall
+ * through to scanning every row under the table's route base for a
+ * translated slug match (`listPublishedDataRowsByRouteBase` — dialect-neutral
+ * JS filtering, since the translated slug lives in JSON, not a column).
+ */
+async function findSecondaryLocaleRow(
+  db: DbClient,
+  route: { tableRouteBase: string; rowSlug: string },
+  localeCode: string,
+): Promise<{ row: PublishedDataRow; fallback: boolean } | null> {
+  const primaryRow = await getPublishedDataRowByRoute(db, route.tableRouteBase, route.rowSlug)
+  if (primaryRow && !hasLocaleEntry(primaryRow.localizations, localeCode)) {
+    return { row: primaryRow, fallback: true }
+  }
+
+  const candidates = await listPublishedDataRowsByRouteBase(db, route.tableRouteBase)
+  const translatedRow = candidates.find((row) => row.localizations?.[localeCode]?.slug === route.rowSlug)
+  return translatedRow ? { row: translatedRow, fallback: false } : null
+}
+
+/**
+ * Default-locale lookup order for a public URL — byte-for-byte the
+ * pre-localization behaviour, just parameterised on the already-resolved
+ * `locale` and the locale-stripped `innerPath` (identical to `url.pathname`
+ * for the default locale, which never carries a prefix):
  *
  *   1. Page snapshot at the full slug (`/about` → page row with slug
  *      `about`).
@@ -142,38 +241,38 @@ type PublicRouteResolution =
  *
  * The row path also needs the site snapshot to find explicitly authored entry
  * templates; when there isn't one, we return `not-found` rather than inventing
- * a fallback document.
+ * a fallback document. `siteSnapshot` is passed in (already fetched by the
+ * caller for locale resolution) rather than re-fetched here.
  */
-async function resolvePublicRoute(
+async function resolveDefaultLocaleRoute(
   db: DbClient,
+  siteSnapshot: PublishedPageSnapshot | null,
+  innerPath: string,
+  locale: ResolvedLocale,
   url: URL,
 ): Promise<PublicRouteResolution> {
-  // Page at the full slug.
-  const pageSlug = publicSlugFromPath(url.pathname)
+  const pageSlug = publicSlugFromPath(innerPath)
   const pageSnapshot = await getPublishedPageBySlug(db, pageSlug)
   if (pageSnapshot) {
     const page = pageSnapshot.site.pages.find((p) => p.id === pageSnapshot.pageRowId)
     if (page && !isTemplatePage(page)) {
-      return { kind: 'page', snapshot: pageSnapshot }
+      return { kind: 'page', snapshot: pageSnapshot, locale }
     }
     // Template page (a layout/entry template): never directly routable — it
     // only ever wraps other content. Fall through to row/redirect/not-found.
   }
 
   // Data-row routes need at least `/table/slug` shape.
-  const route = contentRouteFromPath(url.pathname)
+  const route = contentRouteFromPath(innerPath)
   if (!route) return { kind: 'not-found' }
 
   const row = await getPublishedDataRowByRoute(db, route.tableRouteBase, route.rowSlug)
   if (row) {
     // Row routes render through explicitly authored entry templates. A missing
     // site snapshot means there is no published template surface to consult, so
-    // surface that as not-found rather than inventing a fallback document. The
-    // snapshot is memoised per publish version, so warm row requests skip the
-    // full-site parse.
-    const siteSnapshot = await getLatestSnapshotForVersion(db, getPublishVersion())
+    // surface that as not-found rather than inventing a fallback document.
     if (!siteSnapshot) return { kind: 'not-found' }
-    return { kind: 'row', snapshot: siteSnapshot, row }
+    return { kind: 'row', snapshot: siteSnapshot, row, locale }
   }
 
   const redirect = await getDataRowRedirectByRoute(db, route.tableRouteBase, route.rowSlug)
@@ -182,6 +281,86 @@ async function resolvePublicRoute(
   }
 
   return { kind: 'not-found' }
+}
+
+/**
+ * Secondary-locale lookup order for a public URL, once `resolveRequestLocale`
+ * has stripped the locale prefix down to `innerPath`. Mirrors
+ * `resolveDefaultLocaleRoute`'s page-then-row order, but the slug match runs
+ * against `localizedPageSlug` / `localizations` instead of the primary
+ * `slug` column — see `findSecondaryLocalePage` / `findSecondaryLocaleRow`.
+ *
+ * A row/page that resolved only via its PRIMARY slug (`fallback: true` —
+ * `findSecondaryLocalePage`/`findSecondaryLocaleRow` only produce that when
+ * the content has no translation entry at all for this locale) renders under
+ * `fallback: 'primary'`. A `fallback: 'hide'` locale 404s that same match
+ * instead.
+ *
+ * Unlike the default-locale path, there is no redirect lookup here — a
+ * renamed row's redirect record is keyed by primary slug only (Task 5 scope;
+ * locale-aware redirects are not part of this phase).
+ */
+async function resolveSecondaryLocaleRoute(
+  db: DbClient,
+  siteSnapshot: PublishedPageSnapshot,
+  innerPath: string,
+  locale: ResolvedLocale,
+): Promise<PublicRouteResolution> {
+  const innerSlug = publicSlugFromPath(innerPath)
+  const pageMatch = findSecondaryLocalePage(siteSnapshot.site, innerSlug, locale.code)
+  if (pageMatch && !(pageMatch.fallback && locale.fallback === 'hide')) {
+    const pageSnapshot = await getPublishedPageSnapshotById(db, pageMatch.page.id)
+    if (pageSnapshot) return { kind: 'page', snapshot: pageSnapshot, locale }
+  }
+
+  const route = contentRouteFromPath(innerPath)
+  if (!route) return { kind: 'not-found' }
+
+  const rowMatch = await findSecondaryLocaleRow(db, route, locale.code)
+  if (rowMatch && !(rowMatch.fallback && locale.fallback === 'hide')) {
+    return { kind: 'row', snapshot: siteSnapshot, row: rowMatch.row, locale }
+  }
+
+  return { kind: 'not-found' }
+}
+
+/**
+ * Resolve a public URL to a page, a data row, a redirect, or not-found.
+ *
+ * Locale resolution happens first: the memoised latest site snapshot
+ * (`getLatestSnapshotForVersion`, cheap on warm calls — it only loads once
+ * per publish version) supplies `settings.localization`, from which
+ * `resolveSiteLocales` derives the ordered locale list and
+ * `resolveRequestLocale` strips any matching path prefix. When no site has
+ * been published yet, this degrades to the single implicit default locale —
+ * identical to the pre-localization router.
+ *
+ * The default locale's lookup (`resolveDefaultLocaleRoute`) is byte-for-byte
+ * the original single-language logic. A secondary, published locale
+ * (`resolveSecondaryLocaleRoute`) matches translated slugs instead, applying
+ * each locale's `fallback: 'primary' | 'hide'` policy for untranslated
+ * content. An unpublished locale's prefix never matches in
+ * `resolveRequestLocale`, so it falls through to the default-locale lookup
+ * on the still-prefixed path — which won't match any real slug, so it 404s.
+ */
+async function resolvePublicRoute(
+  db: DbClient,
+  url: URL,
+): Promise<PublicRouteResolution> {
+  const siteSnapshot = await getLatestSnapshotForVersion(db, getPublishVersion())
+  const locales = siteLocales(siteSnapshot?.site.settings)
+  const { locale, innerPath } = resolveRequestLocale(url.pathname, locales)
+
+  if (locale.isDefault) {
+    return resolveDefaultLocaleRoute(db, siteSnapshot, innerPath, locale, url)
+  }
+
+  // A secondary locale only ever resolves out of `resolveRequestLocale` when
+  // its `basePath` matched — which requires the locale list to have come from
+  // a real published site snapshot (the implicit-default fallback list has
+  // exactly one, default, entry). So `siteSnapshot` is always non-null here.
+  if (!siteSnapshot) return { kind: 'not-found' }
+  return resolveSecondaryLocaleRoute(db, siteSnapshot, innerPath, locale)
 }
 
 // ---------------------------------------------------------------------------
@@ -261,6 +440,8 @@ export async function renderPublicResolution(
   const cached = await getOrRender(
     cacheKey,
     async () => {
+      // Task 6 consumes resolution.locale (lang attribute, SEO, hreflang) —
+      // the renderer context intentionally doesn't take a `locale` option yet.
       const rendered = resolution.kind === 'page'
         ? await renderPublishedSnapshot(resolution.snapshot, { db, url })
         : await renderPublishedDataRowTemplate(resolution.snapshot, resolution.row, { db, url })
@@ -282,8 +463,18 @@ export async function renderPublicResolution(
  *
  * Serving order mirrors `renderPublicResolution`:
  *
- *   - Layer A: the `404.html` artefact baked by the full publish — one disk
- *     read, no DB. This is the path bot probes and crawler noise hit.
+ *   - Layer A: the locale-prefixed `<basePath>/404.html` artefact when the
+ *     request resolves to a secondary locale (e.g. `/en/404`), falling back
+ *     to the root `404.html` artefact baked by the full publish — disk reads
+ *     only. Locale resolution here reads the site snapshot memo with `peek`
+ *     (opportunistic, DB-free): in real traffic it's already warm because
+ *     `resolvePublicRoute` (`renderPublicResolution`, called first by the
+ *     dispatcher) unconditionally loads the same memo earlier in the same
+ *     request. A cold memo (memo just reset, or this is the very first
+ *     request after a restart) just skips the locale-prefixed attempt and
+ *     serves the root artefact — Layer A never triggers a DB load of its
+ *     own, which the "Layer A baked artefact" tests assert. This is the path
+ *     bot probes and crawler noise hit.
  *   - Layer B fallback (no uploadsDir / bake failed): live render through the
  *     LRU under the reserved `/404` key, so a burst of misses renders once.
  *     The entry is stored as a 200 body (the cache only holds 200 renders);
@@ -297,6 +488,11 @@ export async function renderPublicResolution(
  * The render is seeded with a synthetic `/404` URL (not the requested one) so
  * the cached body — like the baked artefact — is identical for every missed
  * path; request-dependent nodes are holes and hydrate per request anyway.
+ *
+ * Locale-prefixed 404 artefacts are baked starting in Task 7 — until then the
+ * locale-prefixed read here always misses and falls through to the root
+ * artefact / Layer B, which is unchanged. Layer B itself doesn't render
+ * locale-specific 404 content yet (Task 6).
  */
 export async function renderNotFoundResponse(
   db: DbClient,
@@ -307,6 +503,19 @@ export async function renderNotFoundResponse(
 
   // ── Layer A: baked 404 artefact ───────────────────────────────────────────
   if (uploadsDir) {
+    // DB-free: `peek` never loads. See the docstring above for why this is
+    // warm in practice.
+    const warmSnapshot = peekLatestSnapshotForVersion(getPublishVersion())
+    if (warmSnapshot) {
+      const locales = siteLocales(warmSnapshot.site.settings)
+      const { locale } = resolveRequestLocale(url.pathname, locales)
+      if (!locale.isDefault) {
+        const localizedHtml = await readArtefact(uploadsDir, `${locale.basePath}${NOT_FOUND_ARTEFACT_URL_PATH}`)
+        if (localizedHtml !== null) {
+          return new Response(localizedHtml, { status: 404, headers: htmlHeaders })
+        }
+      }
+    }
     const html = await readArtefact(uploadsDir, NOT_FOUND_ARTEFACT_URL_PATH)
     if (html !== null) {
       return new Response(html, { status: 404, headers: htmlHeaders })

@@ -46,6 +46,19 @@ export function getLatestSnapshotForVersion(
   return snapshotMemo.get(version, () => getLatestPublishedSiteSnapshot(db))
 }
 
+/**
+ * Synchronous, DB-free read of the memoised snapshot for `version` —
+ * `undefined` when it isn't already warm (cold, wrong version, or mid-load).
+ * Never triggers a load. In practice this is warm for almost every request
+ * that reaches it: `resolvePublicRoute` (`publicRouter.ts`) unconditionally
+ * warms this same memo earlier in the SAME request before falling through to
+ * `renderNotFoundResponse`, whose Layer A locale-prefixed 404 lookup uses
+ * this to stay fully DB-free.
+ */
+export function peekLatestSnapshotForVersion(version: number): PublishedPageSnapshot | undefined {
+  return snapshotMemo.peek(version)
+}
+
 // ---------------------------------------------------------------------------
 // nodeId → page index (Layer C holes)
 // ---------------------------------------------------------------------------

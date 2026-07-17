@@ -104,6 +104,15 @@ interface VersionedSingleFlight<T> {
    * (the next call re-invokes `load`); a rejection clears the in-flight slot.
    */
   get(version: number, load: () => Promise<T | null>): Promise<T | null>
+  /**
+   * Synchronous read of the value cached for `version` — `undefined` on ANY
+   * miss (cold, wrong version, or an in-flight load) and, crucially, never
+   * triggers `load`. For DB-free fast paths that want an already-warm value
+   * opportunistically but must not pay for a cold load of their own (e.g. the
+   * 404 page's locale-prefixed artefact lookup in `publicRouter.ts`, which a
+   * test asserts never touches the DB).
+   */
+  peek(version: number): T | undefined
   /** Drop the cached value and any in-flight load. Tests only. */
   reset(): void
 }
@@ -160,6 +169,9 @@ export function createVersionedSingleFlight<T>(): VersionedSingleFlight<T> {
 
       inFlight = { version, promise }
       return promise
+    },
+    peek(version) {
+      return cache && cache.version === version ? cache.value : undefined
     },
     reset,
   }
