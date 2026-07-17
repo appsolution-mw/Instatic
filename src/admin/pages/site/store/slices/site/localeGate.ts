@@ -109,6 +109,10 @@ function nodeHasTranslatableSurface(node: PageNode): boolean {
  * primary `node.props` while a translation override exists would replace the
  * translated copy on screen with primary text and then commit THAT back as the
  * override — silently destroying the existing translation.
+ *
+ * This mirrors, per-prop, the canonical resolution rule the publisher applies
+ * whole-page in `localizePage` (`@core/page-tree`): override value wins over the
+ * primary `node.props` value. Keep the two in lockstep.
  */
 export function effectiveNodePropValue(
   state: Pick<EditorStore, 'site' | 'activeDocument' | 'activePageId' | 'activeLocale'>,

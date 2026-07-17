@@ -13,6 +13,7 @@ import type { StoreApi } from 'zustand'
 import type { NodeTree, PageNode, StyleRule, SiteDocument } from '@core/page-tree'
 import { addPage, createNode, reconcileSiteExplorerInPlace, reindexNodeParents } from '@core/page-tree'
 import { activeSecondaryLocale, buildMutateNodeProps, toastStructureBlocked } from './localeGate'
+import { pushToast } from '@ui/components/Toast'
 import type { VisualComponent } from '@core/visualComponents'
 import { syncAllVCRefSlotInstances, allTreeNodeMaps } from '../vcSlotReconcile'
 import { collectSlotOutletNames } from '@core/visualComponents'
@@ -453,7 +454,14 @@ export function buildSiteHelpers(
   function mutateAllPagesAndSite(
     fn: (site: SiteDocument, helpers: SiteImportTransaction) => SiteMutationResult,
   ): boolean {
-    return runHistoricMutation((draft) => {
+    // Super Import replaces/augments the WHOLE site — the primary document is
+    // the only meaningful target, and after the import the active secondary
+    // locale is stale anyway. Rather than block the import (the sole caller
+    // throws on a false result) we reset to the primary language at entry so
+    // the writes land in the primary trees, and surface the switch once.
+    const wasSecondary = activeSecondaryLocale(get()) !== null
+    const result = runHistoricMutation((draft) => {
+      if (wasSecondary) draft.activeLocale = null
       const site = draft.site!
       let didMutate = false
 
@@ -626,12 +634,25 @@ export function buildSiteHelpers(
         },
       }
 
-      const result = fn(site as SiteDocument, helpers)
+      const recipeResult = fn(site as SiteDocument, helpers)
       // Push history only when the recipe reported a change AND a helper
       // actually mutated the site — `runHistoricMutation` treats `false` as a
-      // no-op (no patches captured, no history entry).
-      return recipeDidMutate(result) && didMutate ? true : false
+      // no-op (no patches captured, no history entry). `wasSecondary` also
+      // flips activeLocale, but that is an editor field (applied live, not
+      // undoable), so it never props up a history entry on its own.
+      return recipeDidMutate(recipeResult) && didMutate ? true : false
     }, null)
+    // Only surface the switch when the import actually committed — a no-op
+    // recipe (returns false) discards the draft, including the locale reset.
+    if (wasSecondary && result) {
+      pushToast({
+        kind: 'info',
+        title: 'Switched to the primary language',
+        body: 'Imports apply to the primary language.',
+        location: 'site-editor',
+      })
+    }
+    return result
   }
 
   return {

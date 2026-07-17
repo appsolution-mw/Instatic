@@ -428,6 +428,53 @@ describe('updateLocaleSeo', () => {
 })
 
 // ---------------------------------------------------------------------------
+// Structural-gate bypasses (paste / componentize / whole-site import)
+// ---------------------------------------------------------------------------
+
+describe('secondary-locale structural-gate bypasses', () => {
+  it('blocks pasteNode, leaving the tree untouched, and toasts', () => {
+    // Copy in PRIMARY mode so the clipboard is populated…
+    useEditorStore.getState().loadSite(localizedSite())
+    expect(useEditorStore.getState().copyNode('btn-1')).toBe(true)
+    // …then switch to a secondary locale and attempt to paste.
+    useEditorStore.getState().setActiveLocale('de')
+    const before = Object.keys(page().nodes).length
+
+    const result = useEditorStore.getState().pasteNode('root')
+    expect(result).toBeNull()
+    expect(Object.keys(page().nodes).length).toBe(before)
+    expect(toasts.some((t) => t.kind === 'warning')).toBe(true)
+  })
+
+  it('blocks convertNodeToComponent, leaving the VC roster untouched, and toasts', () => {
+    loadDe()
+    const before = useEditorStore.getState().site!.visualComponents.length
+    const newId = useEditorStore.getState().convertNodeToComponent('text-1', 'Extracted')
+    expect(newId).toBe('')
+    expect(useEditorStore.getState().site!.visualComponents.length).toBe(before)
+    expect(toasts.some((t) => t.kind === 'warning')).toBe(true)
+  })
+
+  it('resets to the primary language before a whole-site import, and toasts', () => {
+    loadDe()
+    expect(useEditorStore.getState().activeLocale).toBe('de')
+
+    const ok = useEditorStore.getState().mutateAllPagesAndSite((_site, helpers) => {
+      helpers.addStyleRule({ kind: 'class', name: 'imported', selector: '.imported', order: 0, styles: {}, contextStyles: {} })
+      return true
+    })
+
+    expect(ok).toBe(true)
+    // Import applied to the primary document, and the locale reset to primary.
+    expect(useEditorStore.getState().activeLocale).toBeNull()
+    expect(
+      Object.values(useEditorStore.getState().site!.styleRules).some((r) => r.name === 'imported'),
+    ).toBe(true)
+    expect(toasts.some((t) => t.kind === 'info')).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
 // VC-document switch resets the locale
 // ---------------------------------------------------------------------------
 
