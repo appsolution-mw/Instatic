@@ -1861,6 +1861,53 @@ describe('executeAgentTool — insertHtml inline styles + <style> blocks', () =>
 })
 
 // ---------------------------------------------------------------------------
+// Translation-mode guard (I4)
+// ---------------------------------------------------------------------------
+
+/** Put the freshly-created site into secondary-locale (translation) mode. */
+function enterTranslationMode(): void {
+  const site = useEditorStore.getState().site!
+  useEditorStore.setState({
+    site: {
+      ...site,
+      settings: {
+        ...site.settings,
+        localization: {
+          defaultLocale: 'en',
+          locales: [
+            { code: 'en', label: 'English', published: true, fallback: 'primary' },
+            { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+          ],
+        },
+      },
+    },
+  })
+  useEditorStore.getState().setActiveLocale('de')
+}
+
+describe('executeAgentTool — translation-mode guard', () => {
+  it('blocks a write tool with an actionable error and does not mutate', async () => {
+    freshStore()
+    enterTranslationMode()
+    expect(useEditorStore.getState().activeLocale).toBe('de')
+    const pagesBefore = useEditorStore.getState().site!.pages.length
+
+    const result = await executeAgentTool('site_add_page', { title: 'New', slug: 'new' })
+    expectToolError(result)
+    expect(result.error).toContain('translation mode')
+    // The blocked write left the primary document untouched.
+    expect(useEditorStore.getState().site!.pages.length).toBe(pagesBefore)
+  })
+
+  it('still allows read tools in translation mode', async () => {
+    freshStore()
+    enterTranslationMode()
+    const result = await executeAgentTool('site_read_document', {})
+    expectToolOk(result)
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Unknown tool names
 // ---------------------------------------------------------------------------
 
