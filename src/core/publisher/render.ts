@@ -149,14 +149,23 @@ interface PublishPageOptions {
    */
   annotateNodeIds?: boolean
   /**
-   * Locale render context for a secondary-locale render. Absent (or a
-   * default-locale render) leaves `<html lang>`, meta title/description, and
-   * hreflang alternates untouched — the default-locale invariant that keeps
-   * that output byte-identical to a pre-localization publish.
+   * Locale render context. Present for a secondary-locale render, and — so
+   * hreflang is reciprocal — also for the DEFAULT locale whenever the site
+   * publishes 2+ locales with a `siteUrl` set (`isDefault: true`, carrying
+   * only `lang` + the self-referencing `alternates`, never per-locale content
+   * threading). Absent entirely for a single-language site, keeping that
+   * output byte-identical to a pre-localization publish.
    */
   localeMeta?: {
     /** BCP-47 tag stamped into `<html lang="…">`. */
     lang: string
+    /**
+     * True when this is the default-locale render (reciprocal-hreflang case).
+     * Suppresses per-locale content threading (`<instatic-hole
+     * data-instatic-locale>`) that only secondary locales need — the default
+     * locale's markup stays byte-identical apart from the alternate `<link>`s.
+     */
+    isDefault: boolean
     /** Per-locale SEO override for this page — absent means fall back to site/page defaults. */
     seo?: { title?: string; description?: string }
     /** `<link rel="alternate" hreflang="…">` entries, including `x-default`. */
@@ -540,10 +549,12 @@ export function publishPage(
     dynamicNodeIds: dynamicNodeIds.size > 0 ? dynamicNodeIds : undefined,
     publishVersion: options.publishVersion ?? 0,
     annotateNodeIds: options.annotateNodeIds,
-    // localeMeta is only populated for a non-default-locale render (see its
-    // doc comment) — its `lang` IS the locale code, so this is the single
-    // source `renderNode` reads for `<instatic-hole data-instatic-locale>`.
-    localeCode: options.localeMeta?.lang,
+    // Hole locale threading is a SECONDARY-locale concern only — the default
+    // locale carries `localeMeta` solely for reciprocal hreflang, so its
+    // `<instatic-hole>` placeholders must stay unprefixed (byte-identical).
+    // `renderNode` reads this for `<instatic-hole data-instatic-locale>`.
+    localeCode:
+      options.localeMeta && !options.localeMeta.isDefault ? options.localeMeta.lang : undefined,
   }
 
   // Mutable outputs, owned here and threaded by reference through the whole

@@ -132,9 +132,10 @@ async function publishDraftSiteLocked(
   // Every locale the site bakes Layer A artefacts for. A site without
   // `settings.localization` resolves to exactly one entry (the implicit
   // default locale, `basePath: ''`) — the loop below then runs once per page
-  // with that locale, which `renderPublishedSnapshot` treats identically to
-  // no locale at all (`buildLocaleMeta` short-circuits on `isDefault`), so
-  // single-locale sites keep byte-identical output.
+  // with that locale, and `buildLocaleMeta` emits no `localeMeta` for a lone
+  // published locale, so single-locale sites keep byte-identical output. (With
+  // 2+ published locales the default locale's artefact also carries the
+  // reciprocal self-referencing hreflang set.)
   const locales = resolveSiteLocales(publishedSite.settings)
   const publishedLocales = locales.filter((l) => l.published)
 

@@ -34,7 +34,11 @@ export function localizedRowSlug(
 ): string {
   if (isDefault) return primarySlug
   const slug = localizations?.[localeCode]?.slug
-  return slug && slug.trim() !== '' ? slug : primarySlug
+  const trimmed = slug?.trim()
+  // Return the TRIMMED override so a whitespace-padded value can never compose
+  // an unroutable URL (the router matches on the trimmed slug); a blank
+  // override falls back to the primary slug.
+  return trimmed ? trimmed : primarySlug
 }
 
 export function localizedPageSlug(page: Page, localeCode: string, isDefault: boolean): string {

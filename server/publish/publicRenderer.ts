@@ -83,11 +83,12 @@ interface RenderPublishedSnapshotContext {
   publishVersion?: number
   /**
    * Resolved locale for this request (Task 4/5's `resolveRequestLocale`).
-   * Absent, or `locale.isDefault`, renders exactly as before localization
-   * shipped — `localizePage`/`localizeCells` both short-circuit to the
-   * original reference for the default locale, and `buildLocaleMeta` below
-   * returns `undefined`, so `publishPage` never sees a `localeMeta` option.
-   * That's the default-locale byte-identical invariant.
+   * For the default locale, `localizePage`/`localizeCells` both short-circuit
+   * to the original reference. `buildLocaleMeta` still emits a default-locale
+   * `localeMeta` (carrying only `lang` + the self-referencing hreflang set)
+   * when the site publishes 2+ locales with a `siteUrl` — otherwise it returns
+   * `undefined` and the render stays byte-identical to a pre-localization
+   * publish (the single-language invariant).
    */
   locale?: ResolvedLocale
 }
@@ -103,16 +104,25 @@ type AlternatesSource = { kind: 'page'; page: Page } | { kind: 'row'; routeBase:
 
 /**
  * Locale render context for `publishPage` — `<html lang>`, per-locale SEO
- * override, and hreflang alternates. `undefined` for the default locale (the
- * byte-identical invariant) or when no locale is in play at all.
+ * override, and hreflang alternates.
+ *
+ * For a SECONDARY locale it always carries `lang` + per-locale `seo` + the
+ * alternate set. For the DEFAULT locale it is produced ONLY when the site
+ * publishes 2+ locales with a `siteUrl` set (so the alternate list is
+ * non-empty) — this makes hreflang reciprocal and self-referencing (spec §5),
+ * carrying only `lang` (the default code) + the full alternates, with `seo`
+ * left undefined so the default page's title/description stay untouched. It
+ * returns `undefined` for a single-language site (no alternates) or when no
+ * locale is in play at all, keeping that output byte-identical to a
+ * pre-localization publish.
  */
 function buildLocaleMeta(
   site: SiteDocument,
   locale: ResolvedLocale | undefined,
   localizations: RowLocalizations | undefined,
   alternatesSource: AlternatesSource | undefined,
-): { lang: string; seo?: { title?: string; description?: string }; alternates: LocaleAlternate[] } | undefined {
-  if (!locale || locale.isDefault) return undefined
+): { lang: string; isDefault: boolean; seo?: { title?: string; description?: string }; alternates: LocaleAlternate[] } | undefined {
+  if (!locale) return undefined
   const alternates = site.settings.siteUrl && alternatesSource
     ? alternatesSource.kind === 'page'
       ? buildPageAlternates({
@@ -128,7 +138,17 @@ function buildLocaleMeta(
           localizations,
         })
     : []
-  return { lang: locale.code, seo: localizedSeo(localizations, locale.code), alternates }
+  // Default locale with no alternates = single-language site → emit no
+  // localeMeta at all, so `<html lang>` fallback and hole placeholders stay
+  // exactly as before localization shipped.
+  if (locale.isDefault && alternates.length === 0) return undefined
+  return {
+    lang: locale.code,
+    isDefault: locale.isDefault,
+    // The default locale IS the primary content — no per-locale SEO override.
+    seo: locale.isDefault ? undefined : localizedSeo(localizations, locale.code),
+    alternates,
+  }
 }
 
 /**

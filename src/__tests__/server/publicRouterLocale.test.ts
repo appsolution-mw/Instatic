@@ -274,8 +274,23 @@ describe('locale-aware public route resolution — pages', () => {
     expect(await res!.text()).toContain('<html lang="en">')
   })
 
-  it('<html lang> and hreflang stay byte-identical to the pre-localization renderer for the default locale', async () => {
+  it('the default locale emits reciprocal, self-referencing hreflang alternates when siteUrl is set and 2+ locales are published', async () => {
+    // Reciprocal hreflang (spec §5): the default page must declare its own
+    // alternate AND every secondary locale's, so search engines that require
+    // reciprocal pairs trust the annotation. `<html lang>` is unchanged.
     const { db } = makeLocaleDb(makeLocaleSnapshot('primary', 'https://example.com'))
+    const res = await renderPublicResolution(db, new URL('http://localhost/ueber-uns'))
+    const html = await res!.text()
+    expect(html).toContain('<html lang="de">')
+    expect(html).toContain('<link rel="alternate" hreflang="de" href="https://example.com/ueber-uns">')
+    expect(html).toContain('<link rel="alternate" hreflang="en" href="https://example.com/en/about">')
+    expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/ueber-uns">')
+  })
+
+  it('the default locale stays byte-identical (no hreflang) when siteUrl is unset', async () => {
+    // No siteUrl → no absolute origin to build alternates from → no localeMeta
+    // at all for the default locale, exactly as before localization shipped.
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'))
     const res = await renderPublicResolution(db, new URL('http://localhost/ueber-uns'))
     const html = await res!.text()
     expect(html).toContain('<html lang="de">')
@@ -386,8 +401,21 @@ describe('locale-aware public route resolution — rows', () => {
     expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/posts/zweite-geschichte">')
   })
 
-  it('emits no hreflang alternates on a row-rendered page for the default locale (byte-identical invariant)', async () => {
+  it('emits reciprocal, self-referencing hreflang alternates on a row-rendered page for the default locale when siteUrl is set', async () => {
+    // Row counterpart to the page reciprocal-hreflang case (spec §5): the
+    // default-locale row artefact declares its own alternate and the secondary
+    // locale's, so the hreflang cluster is reciprocal.
     const { db } = makeLocaleDb(makeLocaleSnapshot('primary', 'https://example.com'), [plainRow])
+    const res = await renderPublicResolution(db, new URL('http://localhost/posts/plain-post'))
+    expect(res?.status).toBe(200)
+    const html = await res!.text()
+    expect(html).toContain('<link rel="alternate" hreflang="de" href="https://example.com/posts/plain-post">')
+    expect(html).toContain('<link rel="alternate" hreflang="en" href="https://example.com/en/posts/plain-post">')
+    expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/posts/plain-post">')
+  })
+
+  it('emits no hreflang alternates on a row-rendered page for the default locale when siteUrl is unset (byte-identical invariant)', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'), [plainRow])
     const res = await renderPublicResolution(db, new URL('http://localhost/posts/plain-post'))
     expect(res?.status).toBe(200)
     expect(await res!.text()).not.toContain('rel="alternate"')

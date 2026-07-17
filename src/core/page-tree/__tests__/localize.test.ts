@@ -77,6 +77,11 @@ describe('localizedRowSlug', () => {
     expect(localizedRowSlug('hallo', { en: { slug: '' } }, 'en', false)).toBe('hallo')
     expect(localizedRowSlug('hallo', { en: { slug: '   ' } }, 'en', false)).toBe('hallo')
   })
+
+  test('a whitespace-padded override is returned TRIMMED so it composes a routable URL', () => {
+    expect(localizedRowSlug('hallo', { en: { slug: '  about  ' } }, 'en', false)).toBe('about')
+    expect(localizedRowSlug('hallo', { en: { slug: '\tabout\n' } }, 'en', false)).toBe('about')
+  })
 })
 
 describe('localizeCells', () => {

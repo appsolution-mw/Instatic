@@ -50,7 +50,7 @@ export function buildPageAlternates(input: {
 
   const alternates: LocaleAlternate[] = []
   for (const locale of published) {
-    if (!locale.isDefault && locale.fallback === 'hide' && !page.localizations?.[locale.code]) {
+    if (!locale.isDefault && locale.fallback === 'hide' && !hasLocaleTranslation(page.localizations, locale.code)) {
       continue
     }
     alternates.push({ hreflang: locale.code, href: pageAlternateHref(siteUrl, locale, page) })
