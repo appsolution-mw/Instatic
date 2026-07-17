@@ -174,7 +174,7 @@ Single-locale sites are provably unaffected: `resolveSiteLocales` with no `local
 
 ### `<html lang>` and per-locale SEO
 
-`publishPage`'s `options.localeMeta` (`{ lang, seo?, alternates }`) is `undefined` for the default locale — this is what keeps default-locale HTML byte-identical to pre-localization output. For a secondary locale, `buildLocaleMeta` (`server/publish/publicRenderer.ts`) supplies `lang: locale.code`, `seo` from `localizedSeo(...)` (falling back to the page's own `metaTitle`/`metaDescription` when the override omits a field), and the hreflang alternate list.
+`publishPage`'s `options.localeMeta` (`{ lang, isDefault, seo?, alternates }`) is `undefined` only for a **single-language site** (one published locale, or no `siteUrl`) — this is what keeps that output byte-identical to pre-localization HTML. For a secondary locale, `buildLocaleMeta` (`server/publish/publicRenderer.ts`) supplies `lang: locale.code`, `isDefault: false`, `seo` from `localizedSeo(...)` (falling back to the page's own `metaTitle`/`metaDescription` when the override omits a field), and the hreflang alternate list. For the **default locale** on a site that publishes 2+ locales with a `siteUrl`, `buildLocaleMeta` still returns a `localeMeta` — `isDefault: true`, `lang` = the default code (identical to the pre-localization `<html lang>`), `seo` left undefined, and the full self-referencing alternate set — so hreflang is reciprocal (see below). `isDefault: true` suppresses only the per-locale content threading (`<instatic-hole data-instatic-locale>`), keeping the default page's markup byte-identical apart from the added alternate `<link>`s.
 
 ### hreflang alternates — `src/core/publisher/hreflang.ts`
 
@@ -190,7 +190,7 @@ Both are pure functions (no I/O). Rules, shared by both:
 - A trailing `hreflang="x-default"` entry always points at the default locale's URL.
 - Returns `[]` when at most one locale is published — hreflang is noise on a single-language site.
 
-**The default locale's own page emits no `<link rel="alternate">` tags at all** (`buildLocaleMeta` returns `undefined` for it) — this is the same byte-identical invariant, not an omission. Only secondary-locale renders carry the alternate list. This means hreflang annotations are **not reciprocal**: `/de/` links to `/`, but `/` does not declare `/de/`. Search engines that require reciprocal hreflang pairs to trust the annotation may ignore it — a known, deliberate trade-off of the byte-identical-default-locale invariant, not a bug.
+**hreflang is reciprocal and self-referencing** (spec §5). On a site that publishes 2+ locales with a `siteUrl`, the default-locale page emits the *same* alternate set as every secondary locale — it links to `/de/…`, `/en/…`, and an `x-default`, including a self-referencing entry for its own URL. This is what search engines that require reciprocal hreflang pairs need to trust the cluster. The default locale carries these `<link>`s via a `localeMeta` with `isDefault: true` (which keeps its content rendering byte-identical — no `data-instatic-locale` threading). Only a genuine **single-language site** (one published locale, or no `siteUrl`) emits no alternates at all, staying byte-identical to pre-localization output.
 
 Row-rendered pages (`renderPublishedDataRowTemplate`) get the same `<link rel="alternate">` treatment via `buildRowAlternates` — a published data row at `/en/posts/hello-world` emits hreflang alternates exactly like a page route does.
 
@@ -248,9 +248,16 @@ The `siteUrl` field (`src/admin/modals/Settings/sections/GeneralSection.tsx`) wr
 | Checking `localizations?.[code]?.slug !== undefined` (or similar) to decide "is this translated" for the hide rule | `hasLocaleTranslation` — the single definition of "translated," shared by routing and every bake path. |
 | Adding/removing/reordering nodes in a `LocaleContentOverride.tree` entry | Overrides only patch `props` on existing node ids. Structure changes require editing the primary tree. |
 | Writing `localizations_json` unconditionally (`input.localizations ?? null`) from a generic content-save path | Only write it when the caller explicitly passes `localizations`; omitting the field must leave stored translations untouched (see `updateDataRowDraftCells`). |
-| Assuming the default locale's rendered page carries hreflang `<link>` tags | It deliberately does not (see "SEO" above) — check a secondary locale's render instead when testing hreflang. |
+| Assuming the default locale's rendered page carries no hreflang `<link>` tags | On a site with 2+ published locales and a `siteUrl` it DOES — the alternates are reciprocal and self-referencing (see "SEO" above). Only a single-language site omits them. |
 
 ---
+
+## Known limitations
+
+These are correct-by-design gaps in Phase 1, not bugs — content still renders, but the localized output is incomplete in these specific spots:
+
+- **Loop-rendered collection content is not locale-threaded.** A loop (post list, related-items grid, etc.) rendered on a secondary-locale page currently emits each item's **primary-locale** cells and an **unprefixed** permalink — the loop prefetch (`server/publish/loopPrefetch.ts`) resolves rows against the default locale and `publishedDataRowToLoopItem` builds `/posts/<primary-slug>` rather than `/<basePath>/posts/<translated-slug>`. Only the page/row that owns the route is localized; its embedded collection listings are not. Threading the requesting locale into loop prefetch + permalink composition is a **Phase 1.x fast-follow**.
+- **No `<link rel="canonical">` is emitted yet.** For a `fallback: 'primary'` locale, the primary content is served at the localized URL verbatim, which is duplicate content across the primary and localized URLs. hreflang mitigates this, but an explicit per-page canonical is the stronger signal — see "Roadmap".
 
 ## Roadmap (not built in this phase)
 
@@ -259,6 +266,7 @@ Locale settings and the row override schema were deliberately shaped to not requ
 - **Phase 2 — editor translation UI.** A locale switcher and override-editing surface in the Site/Content editors. Today `localizations` can only be set by direct API/DB writes; the canvas always edits primary content.
 - **Phase 3 — AI-assisted translation.** Populating `RowLocalizations` from the AI agent, using `sourceHash` for staleness detection.
 - **Phase 4 — domain-per-locale routing.** `LocaleConfig.domain` is already stored and shown in the Languages UI, but the router only resolves locale by path prefix; host-based resolution is unimplemented.
+- **`<link rel="canonical">`.** Not emitted yet. Most relevant for `fallback: 'primary'` locales, where the primary content is served at the localized URL (duplicate content) — a per-page canonical would point search engines at the authoritative URL. Loop locale-threading (see "Known limitations") is the related Phase 1.x item.
 
 ---
 
