@@ -1,10 +1,13 @@
 /**
  * GeneralSection — site-level metadata.
  *
- * Fields: site name, meta title, meta description, language, favicon (picked
- * from the CMS media library — the same modal Content / Site property
- * controls use). All changes are persisted immediately to the Zustand store
- * and ultimately to the CMS draft via the autosave pipeline.
+ * Fields: site name, meta title, meta description, favicon (picked from the
+ * CMS media library — the same modal Content / Site property controls use).
+ * All changes are persisted immediately to the Zustand store and ultimately
+ * to the CMS draft via the autosave pipeline.
+ *
+ * Language / locale settings moved to the dedicated Languages section
+ * (localization phase 1).
  *
  * Inputs use onBlur + onKeyDown(Enter) so intermediate keystrokes don't
  * push undo-history entries on every keystroke (performance pattern). The
@@ -102,23 +105,6 @@ export function GeneralSection() {
           onBlur={(e) =>
             updateSiteSettings({ metaDescription: e.target.value.trim() || undefined })
           }
-        />
-      </div>
-
-      {/* ── Language ──────────────────────────────────────────────────────── */}
-      <div className={s.genFieldRow}>
-        <label htmlFor="gen-lang" className={s.label}>
-          Language
-        </label>
-        <Input
-          id="gen-lang"
-          type="text"
-          defaultValue={settings.language ?? 'en'}
-          placeholder="en"
-          onBlur={(e) =>
-            updateSiteSettings({ language: e.target.value.trim() || 'en' })
-          }
-          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
         />
       </div>
 

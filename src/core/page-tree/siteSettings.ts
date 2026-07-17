@@ -30,6 +30,32 @@ import { FrameworkSettingsSchema } from '@core/framework-schema'
 import { SiteFontsSettingsSchema, parseSiteFontsSettings } from '@core/fonts'
 
 // ---------------------------------------------------------------------------
+// Localization schemas
+// ---------------------------------------------------------------------------
+
+export const LocaleConfigSchema = Type.Object({
+  /** BCP-47 tag: "de", "en", "fr-CH". */
+  code: Type.String({ minLength: 1 }),
+  /** Display name shown in the admin UI and the locale switcher. */
+  label: Type.String(),
+  /** URL prefix segment (no slashes). Defaults to `code`. Ignored for the default locale. */
+  pathPrefix: Type.Optional(Type.String()),
+  /** Optional dedicated host for this locale (activated in the domain-routing phase). */
+  domain: Type.Optional(Type.String()),
+  /** Per-locale publish toggle — unpublished locales are never routed, baked, or listed. */
+  published: Type.Boolean(),
+  /** Untranslated pages: render primary content at the localized URL, or 404. */
+  fallback: Type.Union([Type.Literal('primary'), Type.Literal('hide')]),
+})
+export type LocaleConfig = Static<typeof LocaleConfigSchema>
+
+export const LocalizationSettingsSchema = Type.Object({
+  defaultLocale: Type.String({ minLength: 1 }),
+  locales: Type.Array(LocaleConfigSchema),
+})
+export type LocalizationSettings = Static<typeof LocalizationSettingsSchema>
+
+// ---------------------------------------------------------------------------
 // SiteSettingsSchema
 // ---------------------------------------------------------------------------
 
@@ -37,7 +63,10 @@ export const SiteSettingsSchema = Type.Object({
   metaTitle: Type.Optional(Type.String()),
   metaDescription: Type.Optional(Type.String()),
   faviconUrl: Type.Optional(Type.String()),
-  language: Type.Optional(Type.String()),
+  /** Absolute origin of the published site (e.g. https://example.com). Required for hreflang + sitemap emission. */
+  siteUrl: Type.Optional(Type.String()),
+  /** Multi-language configuration — absent means single-language site. */
+  localization: Type.Optional(LocalizationSettingsSchema),
   /** Structured framework token settings — absent means framework disabled. */
   framework: Type.Optional(FrameworkSettingsSchema),
   /** Library of installed fonts — absent when no fonts added. */
@@ -86,13 +115,71 @@ export function parseSiteSettings(raw: unknown): SiteSettings {
 
   const fonts = r.fonts != null ? parseSiteFontsSettings(r.fonts) : undefined
 
+  const localization = compiledCheck(LocalizationSettingsSchema, r.localization)
+    ? (r.localization as LocalizationSettings)
+    : typeof r.language === 'string' && r.language.trim() !== ''
+      // Legacy single-language field: fold into the localization shape so no
+      // persisted information is lost. `language` itself is no longer a field.
+      ? {
+          defaultLocale: r.language,
+          locales: [{ code: r.language, label: r.language, published: true, fallback: 'primary' as const }],
+        }
+      : undefined
+
   return {
     ...(typeof r.metaTitle === 'string' ? { metaTitle: r.metaTitle } : {}),
     ...(typeof r.metaDescription === 'string' ? { metaDescription: r.metaDescription } : {}),
     ...(typeof r.faviconUrl === 'string' ? { faviconUrl: r.faviconUrl } : {}),
-    ...(typeof r.language === 'string' ? { language: r.language } : {}),
+    ...(typeof r.siteUrl === 'string' ? { siteUrl: r.siteUrl } : {}),
+    ...(localization ? { localization } : {}),
     framework,
     fonts,
     shortcuts,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Localization helpers
+// ---------------------------------------------------------------------------
+
+export interface ResolvedLocale {
+  code: string
+  label: string
+  /** '' for the default locale, '/<prefix>' for secondary locales. */
+  basePath: string
+  domain?: string
+  published: boolean
+  fallback: 'primary' | 'hide'
+  isDefault: boolean
+}
+
+export function getDefaultLocaleCode(settings: SiteSettings): string {
+  return settings.localization?.defaultLocale ?? 'en'
+}
+
+/**
+ * Normalize the localization config into the ordered locale list every
+ * consumer (router, publisher, editor) works with. Always returns at least
+ * one entry; the default locale is always first with basePath ''.
+ */
+export function resolveSiteLocales(settings: SiteSettings): ResolvedLocale[] {
+  const loc = settings.localization
+  if (!loc || loc.locales.length === 0) {
+    const code = getDefaultLocaleCode(settings)
+    return [{ code, label: code, basePath: '', published: true, fallback: 'primary', isDefault: true }]
+  }
+  const toResolved = (l: LocaleConfig, isDefault: boolean): ResolvedLocale => ({
+    code: l.code,
+    label: l.label,
+    basePath: isDefault ? '' : `/${(l.pathPrefix?.trim() || l.code).replace(/^\/+|\/+$/g, '')}`,
+    ...(l.domain ? { domain: l.domain } : {}),
+    published: isDefault ? true : l.published,
+    fallback: l.fallback,
+    isDefault,
+  })
+  const def = loc.locales.find((l) => l.code === loc.defaultLocale) ?? loc.locales[0]
+  return [
+    toResolved(def, true),
+    ...loc.locales.filter((l) => l !== def).map((l) => toResolved(l, false)),
+  ]
 }

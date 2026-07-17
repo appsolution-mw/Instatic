@@ -24,7 +24,7 @@ import type { Page, SiteDocument } from '@core/page-tree'
 import type { IModuleRegistry } from '@core/module-engine'
 import type { TemplateRenderDataContext } from '@core/templates/dynamicBindings'
 import { buildPageFrame, buildSiteFrame, buildRouteFrame } from '@core/templates/contextFrames'
-import { classNamesForClassIds } from '@core/page-tree'
+import { classNamesForClassIds, getDefaultLocaleCode } from '@core/page-tree'
 import {
   normalizeHtmlAttributeName,
   sanitizeRenderableHtmlAttribute,
@@ -304,7 +304,7 @@ function bodyHtmlAttributes(value: unknown): string {
  *   isSafeUrl() (blocks `javascript:` / `vbscript:` schemes) and then
  *   escapeHtml()'d for safe attribute interpolation.
  * - `lang` honours WCAG 2.1 AA SC 3.1.1 and escapes the BCP-47 tag
- *   because settings.language is user-controlled.
+ *   because the resolved default locale code is user-controlled.
  */
 interface DocumentMetaTags {
   pageTitle: string
@@ -326,7 +326,7 @@ function buildDocumentMetaTags(site: SiteDocument, page: Page): DocumentMetaTags
     pageTitle: escapeHtml(settings.metaTitle ?? page.title ?? site.name),
     metaDesc,
     favicon,
-    langAttr: escapeHtml(settings.language ?? 'en'),
+    langAttr: escapeHtml(getDefaultLocaleCode(settings)),
   }
 }
 
