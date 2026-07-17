@@ -12,6 +12,7 @@ export {
   listCmsDataAuthors,
   listCmsDataRows,
   listCmsDataTables,
+  loadCmsSiteSettings,
   publishCmsDataRow,
   saveCmsDataRowDraft,
   scheduleCmsDataRowPublish,

@@ -538,6 +538,13 @@ export type CreateDataRowInput = Static<typeof CreateDataRowInputSchema>
 
 const SaveDataRowDraftInputSchema = Type.Object({
   cells: DataRowCellsSchema,
+  /**
+   * Per-locale translation overrides. Optional: omitting the key leaves the
+   * row's stored `localizations` untouched (omit-means-untouched), so ordinary
+   * primary-content saves never wipe translations. Passing it — including an
+   * empty object — overwrites the stored map.
+   */
+  localizations: Type.Optional(RowLocalizationsSchema),
 })
 
 export type SaveDataRowDraftInput = Static<typeof SaveDataRowDraftInputSchema>

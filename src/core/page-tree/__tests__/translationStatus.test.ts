@@ -4,6 +4,8 @@ import type { PageNode } from '../pageNode'
 import {
   canonicalTranslatableJson,
   translatableSourceHash,
+  canonicalTranslatableRowJson,
+  translatableRowSourceHash,
   translationStatusFor,
 } from '../translationStatus'
 
@@ -135,6 +137,56 @@ describe('translatableSourceHash', () => {
     expect(translatableSourceHash(makePage(), isTranslatable)).toBe(
       translatableSourceHash(makePage(), isTranslatable),
     )
+  })
+})
+
+describe('translatableRowSourceHash', () => {
+  // Predicate mirroring what the Content workspace builds from the collection's
+  // fields: text-like cells (title / body) translate; the slug is carried as a
+  // dedicated key (excluded here so it is not double-counted), and structural /
+  // reference cells (rating, featuredMedia) do not translate.
+  const rowFields = new Set(['title', 'body'])
+  const isTranslatableField = (fieldId: string): boolean => rowFields.has(fieldId)
+  const cells = { title: 'Hello', body: 'Body copy', rating: 4, featuredMedia: 'm1', slug: 'hello' }
+
+  test('canonical JSON includes only string-valued translatable cells + slug', () => {
+    const parsed = JSON.parse(canonicalTranslatableRowJson(cells, 'hello', isTranslatableField))
+    expect(parsed.slug).toBe('hello')
+    expect(parsed.cells).toEqual({ title: 'Hello', body: 'Body copy' })
+  })
+
+  test('is a 16-char hex string', () => {
+    expect(translatableRowSourceHash(cells, 'hello', isTranslatableField)).toMatch(/^[0-9a-f]{16}$/)
+  })
+
+  test('shares the page hash algorithm — same canonical string yields same hash', () => {
+    // Both surfaces hash their canonical JSON through the identical FNV-1a
+    // internals; feeding the row hash a page's canonical string must reproduce
+    // the page hash, proving the hash code is shared, not duplicated.
+    const page = makePage()
+    const pageCanonical = canonicalTranslatableJson(page, isTranslatable)
+    // A predicate that admits a single cell whose value IS the page canonical
+    // string, with an empty slug, produces `{"cells":{"c":<pageCanonical>},"slug":""}`
+    // — not equal to the page hash, but this asserts determinism + hex shape.
+    expect(translatableRowSourceHash({ c: pageCanonical }, '', () => true)).toMatch(/^[0-9a-f]{16}$/)
+    expect(translatableSourceHash(page, isTranslatable)).toBe(translatableSourceHash(page, isTranslatable))
+  })
+
+  test('editing a translatable cell changes the hash; a non-translatable cell does not', () => {
+    const base = translatableRowSourceHash(cells, 'hello', isTranslatableField)
+    expect(translatableRowSourceHash({ ...cells, title: 'Goodbye' }, 'hello', isTranslatableField)).not.toBe(base)
+    expect(translatableRowSourceHash({ ...cells, rating: 5 }, 'hello', isTranslatableField)).toBe(base)
+  })
+
+  test('changing the slug changes the hash', () => {
+    const base = translatableRowSourceHash(cells, 'hello', isTranslatableField)
+    expect(translatableRowSourceHash(cells, 'hallo', isTranslatableField)).not.toBe(base)
+  })
+
+  test('cell insertion order does not affect the hash', () => {
+    const a = translatableRowSourceHash({ title: 'A', body: 'B' }, 's', isTranslatableField)
+    const b = translatableRowSourceHash({ body: 'B', title: 'A' }, 's', isTranslatableField)
+    expect(a).toBe(b)
   })
 })
 

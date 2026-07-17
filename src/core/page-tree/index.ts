@@ -66,14 +66,16 @@ export { DEFAULT_BREAKPOINTS, breakpointMediaQuery, defaultBreakpointMediaQuery 
 export { DEFAULT_SITE_SETTINGS } from './siteSettings'
 
 // Localization helpers
-export { resolveSiteLocales, getDefaultLocaleCode } from './siteSettings'
+export { resolveSiteLocales, getDefaultLocaleCode, parseSiteSettings } from './siteSettings'
 export { localizePage, localizedPageSlug, localizedRowSlug, localizedSeo, localizeCells, hasLocaleTranslation } from './localize'
 export {
   canonicalTranslatableJson,
   translatableSourceHash,
+  canonicalTranslatableRowJson,
+  translatableRowSourceHash,
   translationStatusFor,
 } from './translationStatus'
-export type { TranslationStatus, IsTranslatableProp } from './translationStatus'
+export type { TranslationStatus, IsTranslatableProp, IsTranslatableField } from './translationStatus'
 
 // Condition helpers
 export { conditionId, conditionLabel, makeConditionDef, parseConditions } from './condition'

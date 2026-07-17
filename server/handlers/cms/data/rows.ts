@@ -189,7 +189,17 @@ async function handleRowItemPatch(
   })
   const slug = slugForTable(table, cells)
 
-  const row = await saveDataRowDraft(db, rowId, { cells, slug }, user.id)
+  // Thread the row's translation map when the client sends it. Omitting
+  // `localizations` leaves the stored map untouched (omit-means-untouched), so
+  // an ordinary primary-content save never wipes a row's translations; the
+  // Content workspace's per-locale editor sends it to persist cell / slug / SEO
+  // overrides.
+  const row = await saveDataRowDraft(
+    db,
+    rowId,
+    body.localizations !== undefined ? { cells, slug, localizations: body.localizations } : { cells, slug },
+    user.id,
+  )
   if (!row) return rowNotFound()
   // Changed cell ids: the patch's own keys plus any keys the filter added
   // or rewrote. Plugins watch this list to loop-guard their own writes;

@@ -238,6 +238,24 @@ The first "Add language" seeds `defaultLocale` from the previously-implicit defa
 
 The `siteUrl` field (`src/admin/modals/Settings/sections/GeneralSection.tsx`) writes `settings.siteUrl`, with helper text noting it's required for hreflang tags and `sitemap.xml` entries.
 
+### Content workspace — per-locale entry editing
+
+`useContentEntryDraft` (`src/admin/pages/content/hooks/useContentEntryDraft.ts`) owns the Content workspace's **own** `activeLocale` (independent of the Site editor's canvas `activeLocale` — the two surfaces never share locale state). It resolves the site's locales from `settings.localization` via `loadCmsSiteSettings` (`src/core/persistence/cmsData.ts`, a lightweight `GET /site` that reads just the shell's settings — it does not load the full `SiteDocument` the Settings modal uses) → `resolveSiteLocales`. A `Select` in the settings panel appears only when 2+ locales exist.
+
+When a **secondary** locale is active, the text-like field getters/setters redirect into the row's `localizations[locale]` overlay instead of the primary cells — the read model mirrors the Site editor's `effectiveNodePropValue` (override value shown, primary offered as the placeholder when inherited):
+
+| Field | Override target | Empty behaviour |
+|---|---|---|
+| Title, Body, custom **text-like** cells (`text` / `longText` / `richText`) | `localizations[locale].cells[fieldId]` | Blank removes the key → inherits the primary cell |
+| Row slug | `localizations[locale].slug` | Blank removes the key → inherits the primary slug (trim-checked, consistent with `localizedRowSlug`) |
+| SEO title / description | `localizations[locale].seo.{title,description}` | Blank clears it (row SEO is read from `.seo` at publish, not from cells) |
+
+Non-translatable fields (media, number, relation, select, …) and row-level identity (collection, status, author, featured media) render **disabled** with a hint while a secondary locale is active — primary state is never mutated. Row-level operations (rename / duplicate) snapshot from the hook's `primary*` values, never the effective ones, so a translation session can't leak a translation into primary cells. The translatable-cell judgment is `isTranslatableDataField` (`src/core/data/fields.ts`) — text-like data-field types, the DATA-field twin of `isTranslatableProp`'s control-type rule.
+
+**Staleness stamping.** The first time a locale override gains content, the draft stamps `sourceHash = translatableRowSourceHash(primaryCells, primarySlug, isTranslatableField)` (`src/core/page-tree/translationStatus.ts`) — the row-level counterpart of `translatableSourceHash`, sharing the same canonicalization + FNV-1a internals (extracted into a private `fnv1aHex`, never duplicated). The predicate is injected (excludes the slug field, carried as the hash's own `slug` key). `rowLocaleDraft.ts` holds the pure overlay-manipulation helpers (write/prune/stamp).
+
+**Save path.** `saveDraft` threads `localizations` to `PATCH /admin/api/cms/data/rows/:id` **only when it changed** (omit-means-untouched), so an ordinary primary-content save never rewrites the stored map. `RowUpsertBodySchema` (`server/handlers/cms/data/schemas.ts`) and `SaveDataRowDraftInputSchema` (`src/core/data/schemas.ts`) both carry the optional field; `handleRowItemPatch` forwards it to `saveDataRowDraft` (repository already round-tripped it since Phase 1). Covered by `server/handlers/cms/data/__tests__/rows.localizations.test.ts`.
+
 ---
 
 ## Forbidden patterns
@@ -263,7 +281,7 @@ These are correct-by-design gaps in Phase 1, not bugs — content still renders,
 
 Locale settings and the row override schema were deliberately shaped to not require breaking changes for these:
 
-- **Phase 2 — editor translation UI.** A locale switcher and override-editing surface in the Site/Content editors. Today `localizations` can only be set by direct API/DB writes; the canvas always edits primary content.
+- **Phase 2 — editor translation UI.** A locale switcher and override-editing surface in the Site/Content editors. The **Content workspace** per-locale entry editor is built (see "Content workspace — per-locale entry editing" above); the Site-editor canvas locale switcher + overlay editing landed in the same phase. Remaining Phase 2 surface work is tracked in the phase-2 task list.
 - **Phase 3 — AI-assisted translation.** Populating `RowLocalizations` from the AI agent, using `sourceHash` for staleness detection.
 - **Phase 4 — domain-per-locale routing.** `LocaleConfig.domain` is already stored and shown in the Languages UI, but the router only resolves locale by path prefix; host-based resolution is unimplemented.
 - **`<link rel="canonical">`.** Not emitted yet. Most relevant for `fallback: 'primary'` locales, where the primary content is served at the localized URL (duplicate content) — a per-page canonical would point search engines at the authoritative URL. Loop locale-threading (see "Known limitations") is the related Phase 1.x item.

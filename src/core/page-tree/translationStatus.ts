@@ -57,15 +57,13 @@ export function canonicalTranslatableJson(
 }
 
 /**
- * FNV-1a 64-bit hash of the canonical translatable string, as 16 lowercase hex
- * chars. Implemented inline with BigInt over UTF-8 bytes so the result is
- * identical in the browser and in Bun (no `node:crypto`).
+ * FNV-1a 64-bit hash of an arbitrary string, as 16 lowercase hex chars.
+ * Implemented inline with BigInt over UTF-8 bytes so the result is identical
+ * in the browser and in Bun (no `node:crypto`). Shared by every translatable
+ * surface (pages and rows) so the two can never drift on the hash algorithm.
  */
-export function translatableSourceHash(
-  page: Page,
-  isTranslatable: IsTranslatableProp,
-): string {
-  const bytes = new TextEncoder().encode(canonicalTranslatableJson(page, isTranslatable))
+function fnv1aHex(input: string): string {
+  const bytes = new TextEncoder().encode(input)
   const MASK = (1n << 64n) - 1n
   const PRIME = 0x100000001b3n
   let hash = 0xcbf29ce484222325n
@@ -74,6 +72,61 @@ export function translatableSourceHash(
     hash = (hash * PRIME) & MASK
   }
   return hash.toString(16).padStart(16, '0')
+}
+
+/**
+ * FNV-1a 64-bit hash of the canonical translatable string, as 16 lowercase hex
+ * chars.
+ */
+export function translatableSourceHash(
+  page: Page,
+  isTranslatable: IsTranslatableProp,
+): string {
+  return fnv1aHex(canonicalTranslatableJson(page, isTranslatable))
+}
+
+/** Predicate deciding whether a given data-table cell field holds translatable copy. */
+export type IsTranslatableField = (fieldId: string) => boolean
+
+/**
+ * Stable, structure-independent JSON of a data row's translatable surface:
+ * `{ cells: { [fieldId]: string }, slug }`. Only string-valued cells whose
+ * field the predicate admits are included; the row slug is always part of the
+ * surface. Keys are emitted in sorted order (via `stableStringify`) so the
+ * serialization never depends on cell insertion order.
+ *
+ * The predicate is injected (the field-type judgment lives in `@core/data`, so
+ * this module never imports it). Callers that carry the slug as its own field
+ * should exclude that field id from the predicate — the slug is already part of
+ * the surface as the dedicated `slug` key and must not be double-counted.
+ */
+export function canonicalTranslatableRowJson(
+  cells: Record<string, unknown>,
+  slug: string,
+  isTranslatableField: IsTranslatableField,
+): string {
+  const translatableCells: Record<string, string> = {}
+  for (const fieldId of Object.keys(cells)) {
+    const value = cells[fieldId]
+    if (typeof value === 'string' && isTranslatableField(fieldId)) {
+      translatableCells[fieldId] = value
+    }
+  }
+  return stableStringify({ cells: translatableCells, slug })
+}
+
+/**
+ * FNV-1a 64-bit hash of a data row's canonical translatable surface (text-like
+ * cell values + slug), as 16 lowercase hex chars. The row-level counterpart of
+ * `translatableSourceHash`, sharing the same canonicalization and hash
+ * internals so page and row staleness detection can never diverge.
+ */
+export function translatableRowSourceHash(
+  cells: Record<string, unknown>,
+  slug: string,
+  isTranslatableField: IsTranslatableField,
+): string {
+  return fnv1aHex(canonicalTranslatableRowJson(cells, slug, isTranslatableField))
 }
 
 /**

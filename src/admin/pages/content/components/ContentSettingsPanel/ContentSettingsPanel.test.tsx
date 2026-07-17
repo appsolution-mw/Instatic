@@ -89,6 +89,15 @@ async function renderPanel(overrides: Partial<Parameters<typeof ContentSettingsP
       featuredMediaId={null}
       featuredMediaAsset={null}
       customCells={{ subtitle: 'World' }}
+      locales={[]}
+      hasMultipleLocales={false}
+      activeLocale=""
+      isSecondaryLocale={false}
+      primarySlug="hello"
+      primarySeoTitle=""
+      primarySeoDescription=""
+      isTranslatableCustomField={() => true}
+      onActiveLocaleChange={mock(() => {})}
       canEditEntry
       canMoveEntry
       canPublishEntry

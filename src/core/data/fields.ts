@@ -50,6 +50,24 @@ export function isPostTypeBuiltInFieldId(fieldId: string): boolean {
   return POST_TYPE_BUILTIN_FIELD_IDS.has(fieldId)
 }
 
+/**
+ * The data-field types that hold human-authored copy a translator should
+ * localize. This is the DATA-field twin of `isTranslatableProp`'s control-type
+ * rule (text / textarea / richtext): free-text field types translate, while
+ * structural / reference / asset types (number, boolean, date, select, url,
+ * email, media, relation, …) do not — translating them would break routing,
+ * bindings, or rendering.
+ */
+const TRANSLATABLE_DATA_FIELD_TYPES = new Set<DataField['type']>(['text', 'longText', 'richText'])
+
+export function isTranslatableDataFieldType(type: DataField['type']): boolean {
+  return TRANSLATABLE_DATA_FIELD_TYPES.has(type)
+}
+
+export function isTranslatableDataField(field: DataField): boolean {
+  return isTranslatableDataFieldType(field.type)
+}
+
 // ---------------------------------------------------------------------------
 // buildDataMeta — builds the lean binding catalog from a list of DataTables.
 //

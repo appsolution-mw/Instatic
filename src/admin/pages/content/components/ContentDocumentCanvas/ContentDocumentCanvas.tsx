@@ -26,6 +26,9 @@ interface ContentDocumentCanvasProps {
   selectedCollection: DataTable | null
   loading: boolean
   title: string
+  /** Placeholder for the title field — the primary-language title while a
+   *  secondary locale is active (inherited), else "Untitled". */
+  titlePlaceholder?: string
   body: string
   notchActions: CanvasNotchAction[]
   canEditEntry: boolean
@@ -63,6 +66,7 @@ export const ContentDocumentCanvas = forwardRef<TiptapBodyEditorHandle, ContentD
       selectedCollection,
       loading,
       title,
+      titlePlaceholder = 'Untitled',
       body,
       notchActions,
       canEditEntry,
@@ -155,7 +159,7 @@ export const ContentDocumentCanvas = forwardRef<TiptapBodyEditorHandle, ContentD
                   value={title}
                   rows={1}
                   resize="none"
-                  placeholder="Untitled"
+                  placeholder={titlePlaceholder}
                   aria-label="Title"
                   onChange={(event) => {
                     resizeTitleField(event.currentTarget)

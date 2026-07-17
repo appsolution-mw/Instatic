@@ -7,6 +7,7 @@ import {
   listCmsDataAuthors,
   listCmsDataRows,
   listCmsDataTables,
+  loadCmsSiteSettings,
   publishCmsDataRow,
   saveCmsDataRowDraft,
   updateCmsDataRowAuthor,
@@ -14,6 +15,7 @@ import {
   updateCmsDataTable,
   updateCmsDataRowStatus,
 } from '@core/persistence'
+import type { SiteSettings } from '@core/page-tree'
 import { useWorkspaceLayout } from '@admin/state/workspaceLayout'
 import type {
   DataTable,
@@ -48,6 +50,10 @@ export function useContentWorkspace({
   const [entries, setEntries] = useState<DataRow[]>([])
   const [authors, setAuthors] = useState<DataUserReference[]>([])
   const [authorsLoading, setAuthorsLoading] = useState(true)
+  // Site settings drive the per-locale entry editor. `null` until loaded (or on
+  // failure) — the draft hook treats that as single-locale, so translation UI
+  // simply stays hidden rather than blocking editing.
+  const [siteSettings, setSiteSettings] = useState<SiteSettings | null>(null)
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null)
   const [selectedEntry, setSelectedEntry] = useState<DataRow | null>(null)
   const [loading, setLoading] = useState(true)
@@ -111,6 +117,22 @@ export function useContentWorkspace({
     void fetchAuthors()
     return () => { cancelled = true }
   }, [shouldLoadAuthors])
+
+  useEffect(() => {
+    let cancelled = false
+    async function fetchSettings() {
+      try {
+        const settings = await loadCmsSiteSettings()
+        if (!cancelled) setSiteSettings(settings)
+      } catch (_err) {
+        // Locale editing is auxiliary; a failed settings load simply leaves the
+        // editor single-locale. Don't surface an error on the main content flow.
+        if (!cancelled) setSiteSettings(null)
+      }
+    }
+    void fetchSettings()
+    return () => { cancelled = true }
+  }, [])
 
   const updateSelectedEntry = (entry: DataRow) => {
     selectedEntryRef.current = entry
@@ -491,6 +513,7 @@ export function useContentWorkspace({
     entries,
     authors,
     authorsLoading,
+    siteSettings,
     selectedCollection,
     selectedCollectionId,
     selectedEntry,

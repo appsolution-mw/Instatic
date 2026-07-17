@@ -18,6 +18,7 @@ import {
   type DataRowStatus,
   type DataUserReference,
 } from '@core/data/schemas'
+import type { ResolvedLocale } from '@core/page-tree'
 import propertiesStyles from '../../../site/panels/PropertiesPanel/PropertiesPanel.module.css'
 import { PanelHeader } from '@admin/shared/PanelHeader'
 import styles from '../../ContentPage.module.css'
@@ -51,6 +52,19 @@ interface ContentSettingsPanelProps {
   featuredMediaAsset: CmsMediaAsset | null
   /** Draft values of the collection's custom (non-built-in) fields, keyed by field id. */
   customCells: DataRowCells
+  /** Resolved site locales; the locale switcher shows only when ≥2 exist. */
+  locales: ResolvedLocale[]
+  hasMultipleLocales: boolean
+  activeLocale: string
+  /** True when a secondary (non-default) locale is active — per-locale editing. */
+  isSecondaryLocale: boolean
+  /** Primary-language values, shown as inherited-field placeholders. */
+  primarySlug: string
+  primarySeoTitle: string
+  primarySeoDescription: string
+  /** Whether a custom field holds translatable copy (text-like). */
+  isTranslatableCustomField: (field: DataField) => boolean
+  onActiveLocaleChange: (code: string) => void
   canEditEntry: boolean
   canMoveEntry: boolean
   canPublishEntry: boolean
@@ -120,6 +134,15 @@ export function ContentSettingsPanel({
   featuredMediaId,
   featuredMediaAsset,
   customCells,
+  locales,
+  hasMultipleLocales,
+  activeLocale,
+  isSecondaryLocale,
+  primarySlug,
+  primarySeoTitle,
+  primarySeoDescription,
+  isTranslatableCustomField,
+  onActiveLocaleChange,
   canEditEntry,
   canMoveEntry,
   canPublishEntry,
@@ -139,6 +162,10 @@ export function ContentSettingsPanel({
   const seoEnabled = selectedCollection ? dataTableHasField(selectedCollection, POST_TYPE_FIELD_SEO_TITLE) : false
   const featuredMediaEnabled = selectedCollection ? dataTableHasField(selectedCollection, POST_TYPE_FIELD_FEATURED_MEDIA) : false
   const customFields = selectedCollection?.fields.filter(isEditableCustomField) ?? []
+  // Row-level fields (collection, status, author, featured media) are not
+  // translatable — they belong to the primary content. Lock them while editing
+  // a secondary locale so a translation session can never mutate row identity.
+  const localeLocked = isSecondaryLocale
   const authorRoleLabel = selectedEntry ? contentAuthorRoleLabel(selectedEntry) : null
   const selectedAuthor = selectedEntry ? contentAuthor(selectedEntry) : null
   const authorOptions = selectedAuthor && !authors.some((author) => author.id === selectedAuthor.id)
@@ -180,12 +207,31 @@ export function ContentSettingsPanel({
           <ContentSettingsLoading />
         ) : (
           <>
+            {hasMultipleLocales && (
+              <div className={styles.field}>
+                <span>Language</span>
+                <Select
+                  aria-label="Editing language"
+                  value={activeLocale}
+                  onChange={(event) => onActiveLocaleChange(event.target.value)}
+                  options={locales.map((locale) => ({
+                    value: locale.code,
+                    label: locale.isDefault ? `${locale.label} (primary)` : locale.label,
+                  }))}
+                />
+                {isSecondaryLocale && (
+                  <small className={styles.localeHint}>
+                    Editing a translation. Empty fields inherit the primary language.
+                  </small>
+                )}
+              </div>
+            )}
             <div className={styles.field}>
               <span>Collection</span>
               <Select
                 aria-label="Collection"
                 value={selectedEntry?.tableId ?? selectedCollection?.id ?? ''}
-                disabled={!canMoveSelectedEntry}
+                disabled={!canMoveSelectedEntry || localeLocked}
                 onChange={(event) => onCollectionChange(event.target.value)}
                 options={collections.map((collection) => ({
                   value: collection.id,
@@ -198,6 +244,7 @@ export function ContentSettingsPanel({
               <Input
                 id={slugId}
                 value={slug}
+                placeholder={localeLocked ? primarySlug : undefined}
                 onChange={(event) => onSlugChange(event.target.value)}
                 disabled={!canEditSelectedEntry}
               />
@@ -209,6 +256,7 @@ export function ContentSettingsPanel({
                   <Input
                     id={seoTitleId}
                     value={seoTitle}
+                    placeholder={localeLocked ? primarySeoTitle : undefined}
                     onChange={(event) => onSeoTitleChange(event.target.value)}
                     disabled={!canEditSelectedEntry}
                   />
@@ -218,6 +266,7 @@ export function ContentSettingsPanel({
                   <Textarea
                     id={seoDescriptionId}
                     value={seoDescription}
+                    placeholder={localeLocked ? primarySeoDescription : undefined}
                     onChange={(event) => onSeoDescriptionChange(event.target.value)}
                     disabled={!canEditSelectedEntry}
                     resize="none"
@@ -231,7 +280,7 @@ export function ContentSettingsPanel({
               <Select
                 aria-label="Status"
                 value={selectedEntry?.status ?? 'draft'}
-                disabled={!canChangeStatus}
+                disabled={!canChangeStatus || localeLocked}
                 onChange={(event) => {
                   const nextStatus = event.target.value as DataRowStatus
                   if (nextStatus === 'published' && !canPublishEntry) return
@@ -253,7 +302,7 @@ export function ContentSettingsPanel({
                     <Select
                       aria-label="Author"
                       value={selectedEntry.authorUserId ?? selectedAuthor?.id ?? ''}
-                      disabled={authorsLoading}
+                      disabled={authorsLoading || localeLocked}
                       onChange={(event) => onAuthorChange(event.target.value)}
                       options={authorOptions.map((author) => ({
                         value: author.id,
@@ -280,7 +329,7 @@ export function ContentSettingsPanel({
                   mediaKind={featuredMediaAsset?.mimeType.startsWith('video/') ? 'video' : 'image'}
                   subjectLabel="featured media"
                   chooseLabel="Choose featured media"
-                  disabled={!canEditSelectedEntry}
+                  disabled={!canEditSelectedEntry || localeLocked}
                   onBrowse={onChooseFeaturedMedia}
                   onEdit={featuredMediaAsset ? onEditFeaturedMedia : undefined}
                   onClear={featuredMediaId ? onClearFeaturedMedia : undefined}
@@ -296,6 +345,8 @@ export function ContentSettingsPanel({
                   tables={tables}
                   customCells={customCells}
                   readOnly={!canEditSelectedEntry}
+                  isSecondaryLocale={isSecondaryLocale}
+                  isTranslatableField={isTranslatableCustomField}
                   onCustomCellChange={onCustomCellChange}
                 />
               </Suspense>
