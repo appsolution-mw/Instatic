@@ -34,6 +34,34 @@ describe('data row localizations round-trip', () => {
     expect(loaded?.localizations).toBeUndefined()
   })
 
+  it('a draft save that omits localizations leaves stored localizations untouched', async () => {
+    // Regression guard for the undefined-means-untouched branch in
+    // updateDataRowDraftCells: every existing caller saves drafts WITHOUT a
+    // `localizations` key — if that branch were "simplified" into an
+    // unconditional `localizations_json = input.localizations ?? null`
+    // UPDATE, the very next ordinary content save would wipe a row's
+    // translations.
+    const db = await freshDb()
+    const row = await createDataRow(db, {
+      tableId: 'pages',
+      cells: { title: 'Über uns', slug: 'ueber-uns' },
+      slug: 'ueber-uns',
+      localizations: { en: { slug: 'about', seo: { title: 'About us' } } },
+    })
+
+    // Exact call shape of today's callers: cells + slug only.
+    const updated = await saveDataRowDraft(db, row.id, {
+      cells: { title: 'Über uns (edited)', slug: 'ueber-uns' },
+      slug: 'ueber-uns',
+    })
+    expect(updated?.cells.title).toBe('Über uns (edited)')
+    expect(updated?.localizations?.en?.slug).toBe('about')
+
+    const reloaded = await getDataRow(db, row.id)
+    expect(reloaded?.localizations?.en?.slug).toBe('about')
+    expect(reloaded?.localizations?.en?.seo?.title).toBe('About us')
+  })
+
   it('saveDataRowDraft can add localizations to an existing row', async () => {
     const db = await freshDb()
     const row = await createDataRow(db, { tableId: 'pages', cells: { title: 'x', slug: 'x' }, slug: 'x' })
