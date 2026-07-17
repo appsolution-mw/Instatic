@@ -97,6 +97,7 @@ For each node, bottom-up:
   4. safeProps      = escapeProps(dynamicProps, schema)  ← escape per schema TYPE
   5. attachResolvedMediaByKey(safeProps, def, ...)       ← attach srcset-capable media payloads
   6. attachAutoSizes(safeProps, def, ...)                ← auto <img sizes>
+  6b. attachResolvedLocaleNav(safeProps, def, config)    ← inject config.localeNav as _resolvedLocaleNav (base.locale-switcher)
   7. { html, css } = def.render(safeProps, children)                  ← MODULE BOUNDARY
   8. acc.cssMap.set(moduleId, sanitizeModuleCSS(css))    ← neutralise </style (Constraint #228), dedup by moduleId
   9. html = injectNodeClassIds(html, node, site)         ← splice classIds into root tag
