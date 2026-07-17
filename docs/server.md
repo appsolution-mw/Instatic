@@ -15,7 +15,7 @@ The server is a single `Bun.serve` process that boots the DB, runs migrations, a
 - **DB:** one `DbClient` interface (`server/db/client.ts`) — tagged-template callable returning `{ rows, rowCount }`. Two adapters: `postgres.ts` (via `Bun.sql`) and `sqlite.ts` (via `bun:sqlite`). Selected by `DATABASE_URL`.
 - **Repositories** (`server/repositories/`) hold all SQL. Handlers never write SQL directly.
 - **Plugins:** `server/plugins/runtime.ts` activates installed plugins at boot. Server entrypoints run in per-plugin Bun workers that host QuickJS-WASM (`server/plugins/pluginWorker.ts`, `server/plugins/host/workerPool.ts`, `server/plugins/quickjs/vm.ts`); module packs use `server/plugins/modulePackVm.ts` for server-side evaluation.
-- **Published pages and content rows** are served by `tryServePublicRoute`, which delegates resolution + render to `server/publish/publicRouter.ts`. A warm Layer B cache entry is served before any DB work; on a miss the live render reads the published `SiteDocument` from `site_snapshots` (stored once per publish, referenced by `data_row_versions.site_snapshot_id`, memoised per publish version). Uploads + admin SPA assets are served from disk by `tryServeUpload` and `tryServeStaticAsset`.
+- **Published pages and content rows** are served by `tryServePublicRoute`, which delegates resolution + render to `server/publish/publicRouter.ts`. Resolution starts by stripping a matched, published locale prefix from the path (`resolveRequestLocale`, defaulting to the site's default locale) before any page/row lookup — see [docs/features/localization.md](features/localization.md). A warm Layer B cache entry is served before any DB work; on a miss the live render reads the published `SiteDocument` from `site_snapshots` (stored once per publish, referenced by `data_row_versions.site_snapshot_id`, memoised per publish version). `GET /sitemap.xml` (`tryServeSitemap`) serves a baked Layer A artefact. Uploads + admin SPA assets are served from disk by `tryServeUpload` and `tryServeStaticAsset`.
 
 ---
 
@@ -72,6 +72,7 @@ const routes: readonly RouteHandler[] = [
   tryServeRuntimePackageNamespace, // /_instatic/runtime/cache/<hash>/<...> → bun install workspace
   tryServeSiteCssNamespace,        // /_instatic/css/*        → hashed CSS bundles
   tryServeMediaRedirect,           // /_instatic/media/<adapterId>/<path> → 302 to signed read URL
+  tryServeSitemap,                 // /sitemap.xml → baked Layer A artefact (404 if none baked)
   tryServeStaticAsset,             // /assets/* → dist/ (admin app)
   tryServeUpload,                  // /uploads/* → uploadsDir (with nosniff hardening)
   tryServeAdminApp,                // /admin/* → dist/index.html (SPA fallback)
@@ -488,6 +489,10 @@ Authors don't toggle anything. `src/core/publisher/dynamicDetection.ts:findDynam
                                 ↓
                   renderPublicResolution(db, url, uploadsDir)
                                 │
+                  resolveRequestLocale(pathname, locales)
+                  strips a matched, published locale prefix
+                  (falls back to the default locale otherwise)
+                                │
        ┌────────────────────────┼────────────────────────────┐
        ▼                        ▼                            ▼
   Layer A disk           resolvePublicRoute             (page contains holes)
@@ -520,8 +525,12 @@ Server-side publishing helpers live in `server/publish/`:
 | `mediaPresentation.ts`            | `<picture>` / `<img srcset>` materialization at publish time.       |
 | `mediaPrefetch.ts`, `loopPrefetch.ts` | Pre-warm caches needed by published pages.                      |
 | `runtime/packageServer.ts`        | Serve per-site `bun install` workspace under `/_instatic/runtime/cache/`. |
+| `localeRouting.ts`                | `resolveRequestLocale` — path-prefix locale resolution for the public router. |
+| `sitemap.ts`                      | `buildSitemapXml` — pure `sitemap.xml` builder (per-locale `<url>` entries + hreflang alternates), baked by `publishSite.ts` and served via `tryServeSitemap`. |
 
 Plus the hole endpoint at `server/handlers/cms/hole.ts` — registered in the router BEFORE `tryServePublicRoute` so `/_instatic/hole/*` requests never fall through to slug resolution.
+
+On a multi-language site (`site.settings.localization`), Layer A bakes pages and data-row routes once per published locale, and `GET /sitemap.xml` serves a per-locale sitemap when `site.settings.siteUrl` is configured. Full design: [docs/features/localization.md](features/localization.md).
 
 Published pages are HTML plus up to four hashed CSS bundles (`reset`, `framework`, `style`, `userStyles`). The ONLY first-party client script for ordinary static pages is the Layer C hole runtime, and it's injected ONLY on pages that contain at least one `<instatic-hole>`. Fully-static pages ship zero first-party JS from us. Plugins and modules can inject explicit frontend assets through the documented runtime channels.
 
@@ -612,6 +621,8 @@ See [docs/reference/typebox-patterns.md](reference/typebox-patterns.md) for boun
 - [docs/architecture.md](architecture.md) — system overview
 - [docs/editor.md](editor.md) — what the admin / editor frontends do
 - [docs/features/plugin-system.md](features/plugin-system.md) — plugin runtime details
+- [docs/features/publisher.md](features/publisher.md) — the publishing pipeline in depth
+- [docs/features/localization.md](features/localization.md) — locale-aware routing, per-locale publish, hreflang/sitemap
 - [docs/reference/database-dialects.md](reference/database-dialects.md) — PG vs SQLite rules
 - [docs/reference/typebox-patterns.md](reference/typebox-patterns.md) — boundary validation
 - Source-of-truth files:

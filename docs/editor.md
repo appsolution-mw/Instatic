@@ -587,11 +587,12 @@ The sidebar shell expands/collapses by animating `--*-panel-width`. The panel sl
 
 `src/admin/modals/Settings/SettingsModal.tsx`. Shares the visual language of the Spotlight palette and Module Inserter: a direct-token panel shell, `--bg-surface-2` rail with categorical accent icon chips, accent-bar section header, card-group rows (`--bg-surface-2` fills, `--panel-radius` corners, 1px gaps showing the darker panel surface through) for section content, and an Esc keycap affordance. Backdrop click and Esc both close — there is no dedicated close button.
 
-**Sections** (rail nav, four entries):
+**Sections** (rail nav, five entries):
 
 | Section       | What it contains                                                             |
 |---------------|------------------------------------------------------------------------------|
-| General       | Site name, meta title, meta description, favicon                              |
+| General       | Site name, meta title, meta description, favicon, site URL                    |
+| Languages     | `settings.localization` — locale list (published, fallback, path prefix, domain), default-locale badge; see [docs/features/localization.md](features/localization.md) |
 | Shortcuts     | Auto-rendered keyboard shortcut reference from the keybindings registry       |
 | Publishing    | Self-hosted runtime info + framework CSS tree-shaking toggle                 |
 | Preferences   | Catalog-driven editor preferences (auto-rendered from `PREFERENCE_CATALOG`)  |
@@ -710,6 +711,7 @@ See [docs/features/plugin-system.md](features/plugin-system.md) for the plugin S
 - [docs/server.md](server.md) — what the server does
 - [docs/design.md](design.md) — visual design system
 - [docs/features/plugin-system.md](features/plugin-system.md) — plugin SDK and lifecycle
+- [docs/features/localization.md](features/localization.md) — Languages settings section, locale model
 - [docs/reference/page-tree.md](reference/page-tree.md) — the `NodeTree` primitive
 - [docs/reference/ui-primitives.md](reference/ui-primitives.md) — UI primitive usage
 - Source-of-truth files:
@@ -722,7 +724,7 @@ See [docs/features/plugin-system.md](features/plugin-system.md) for the plugin S
   - `src/admin/state/useWorkspaceLayoutPersistence.ts` — non-site workspace layout persistence hook
   - `src/admin/shared/OpenLivePageButton/OpenLivePageButton.tsx` — toolbar "Open live page" icon button
   - `src/admin/pages/site/hooks/useActiveLivePath.ts` — resolves `activeLivePath` for the Site editor (including template → previewed page/post mapping)
-  - `src/admin/modals/Settings/SettingsModal.tsx` — settings modal (4 sections: General, Shortcuts, Publishing, Preferences)
+  - `src/admin/modals/Settings/SettingsModal.tsx` — settings modal (5 sections: General, Languages, Shortcuts, Publishing, Preferences)
   - `src/admin/modals/Settings/useSiteSettingsController.ts` — uniform site-settings source for General/Publishing (editor draft on the Site editor, `cmsAdapter` everywhere else)
   - `src/admin/pages/site/store/slices/settingsSlice.ts` — settings modal state + adminUi bridge
   - `src/admin/state/useSiteSummary.ts` — lightweight site name/favicon fetch for non-editor layouts
