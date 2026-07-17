@@ -108,6 +108,27 @@ export function GeneralSection() {
         />
       </div>
 
+      {/* ── Site URL ──────────────────────────────────────────────────────── */}
+      <div className={s.genFieldRow}>
+        <label htmlFor="gen-site-url" className={s.label}>
+          Site URL
+        </label>
+        <Input
+          id="gen-site-url"
+          type="text"
+          defaultValue={settings.siteUrl ?? ''}
+          placeholder="https://example.com"
+          onBlur={(e) =>
+            updateSiteSettings({ siteUrl: e.target.value.trim() || undefined })
+          }
+          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        />
+        <p className={s.fieldHint}>
+          The published site's absolute origin. Required to emit hreflang tags and sitemap.xml
+          entries.
+        </p>
+      </div>
+
       {/* ── Favicon ───────────────────────────────────────────────────────── */}
       <FaviconField
         currentValue={settings.faviconUrl ?? ''}

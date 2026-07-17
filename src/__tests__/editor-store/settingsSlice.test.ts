@@ -67,6 +67,7 @@ describe('settingsSlice', () => {
   it('accepts every settings section and preserves modal openness while navigating', () => {
     const sections: SettingsSection[] = [
       'general',
+      'languages',
       'preferences',
       'shortcuts',
       'publishing',
