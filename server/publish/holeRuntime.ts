@@ -35,8 +35,11 @@ export function runInstaticHoleRuntime(): void {
   function instaticFetchHole(el: HTMLElement): void {
     const id = el.dataset.instaticHole || '';
     const version = el.dataset.instaticVersion || '';
+    const locale = el.dataset.instaticLocale || '';
     const u = location.pathname + location.search;
-    fetch('/_instatic/hole/' + encodeURIComponent(id) + '?v=' + encodeURIComponent(version) + '&u=' + encodeURIComponent(u))
+    let url = '/_instatic/hole/' + encodeURIComponent(id) + '?v=' + encodeURIComponent(version) + '&u=' + encodeURIComponent(u);
+    if (locale) url += '&locale=' + encodeURIComponent(locale);
+    fetch(url)
       .then(function(r) { return r.text(); })
       .then(function(html) { el.outerHTML = html; })
       .catch(function() {});

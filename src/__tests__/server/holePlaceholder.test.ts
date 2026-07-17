@@ -143,3 +143,59 @@ describe('publishPage — staticPlaceholder injection and sanitisation', () => {
     expect(html).toContain('skeleton-text')
   })
 })
+
+describe('publishPage — <instatic-hole data-instatic-locale> (Task 10)', () => {
+  function makeDynamicPageFixture() {
+    const page = makePage({
+      root: { moduleId: 'base.body', children: ['widget'] },
+      widget: { moduleId: 'plugin.live-widget', props: { label: 'Items' } },
+    })
+    const site = makeSite()
+    const reg = makeRegistry({
+      'base.body': makeModule('base.body', {
+        render: (_p, children) => ({ html: `<div>${children.join('')}</div>` }),
+      }),
+      'plugin.live-widget': makeModule('plugin.live-widget', {
+        dynamic: true,
+        staticPlaceholder: (props) => `<p>Loading ${String(props['label'] ?? '')}…</p>`,
+      }),
+    })
+    return { page, site, reg }
+  }
+
+  it('omits data-instatic-locale for a default-locale render (no localeMeta option)', () => {
+    const { page, site, reg } = makeDynamicPageFixture()
+    const { html } = publishPage(page, site, reg, { publishVersion: 1 })
+    expect(html).not.toContain('data-instatic-locale')
+  })
+
+  it('omits data-instatic-locale even when other options are set but localeMeta is absent', () => {
+    const { page, site, reg } = makeDynamicPageFixture()
+    const { html } = publishPage(page, site, reg, { publishVersion: 1, annotateNodeIds: false })
+    expect(html).not.toContain('data-instatic-locale')
+  })
+
+  it('stamps data-instatic-locale="de" for a non-default-locale render (localeMeta.lang)', () => {
+    const { page, site, reg } = makeDynamicPageFixture()
+    const { html } = publishPage(page, site, reg, {
+      publishVersion: 1,
+      localeMeta: { lang: 'de', alternates: [] },
+    })
+    expect(html).toContain('data-instatic-locale="de"')
+    // Attribute sits on the <instatic-hole> element itself, alongside the
+    // other hole attributes.
+    const holeStart = html.indexOf('<instatic-hole')
+    const holeTagEnd = html.indexOf('>', holeStart)
+    expect(html.slice(holeStart, holeTagEnd)).toContain('data-instatic-locale="de"')
+  })
+
+  it('escapes the locale code before interpolating into the attribute', () => {
+    const { page, site, reg } = makeDynamicPageFixture()
+    const { html } = publishPage(page, site, reg, {
+      publishVersion: 1,
+      localeMeta: { lang: 'de"><script>alert(1)</script>', alternates: [] },
+    })
+    expect(html).not.toContain('<script>alert(1)</script>')
+    expect(html).toContain('data-instatic-locale="de&quot;&gt;')
+  })
+})

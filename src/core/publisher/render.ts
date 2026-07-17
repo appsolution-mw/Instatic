@@ -540,6 +540,10 @@ export function publishPage(
     dynamicNodeIds: dynamicNodeIds.size > 0 ? dynamicNodeIds : undefined,
     publishVersion: options.publishVersion ?? 0,
     annotateNodeIds: options.annotateNodeIds,
+    // localeMeta is only populated for a non-default-locale render (see its
+    // doc comment) — its `lang` IS the locale code, so this is the single
+    // source `renderNode` reads for `<instatic-hole data-instatic-locale>`.
+    localeCode: options.localeMeta?.lang,
   }
 
   // Mutable outputs, owned here and threaded by reference through the whole

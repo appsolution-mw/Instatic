@@ -119,6 +119,17 @@ export interface RenderConfig {
    * Used by the agent read-surface (read_document).
    */
   readonly annotateNodeIds?: boolean
+  /**
+   * BCP-47 code of the locale this render pass is producing, stamped into
+   * every `<instatic-hole data-instatic-locale>` attribute so the hole
+   * runtime forwards it back on the fragment fetch. `publishPage` derives
+   * this from `options.localeMeta?.lang` — which is itself only populated
+   * for a non-default-locale render (see `PublishPageOptions.localeMeta`).
+   * Absent for the default locale (or no locale at all), which is what
+   * keeps the emitted `<instatic-hole>` markup byte-identical to a
+   * pre-localization publish — the single-language zero-diff invariant.
+   */
+  readonly localeCode?: string
 }
 
 /**
