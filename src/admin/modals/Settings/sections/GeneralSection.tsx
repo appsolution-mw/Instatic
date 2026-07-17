@@ -109,25 +109,10 @@ export function GeneralSection() {
       </div>
 
       {/* ── Site URL ──────────────────────────────────────────────────────── */}
-      <div className={s.genFieldRow}>
-        <label htmlFor="gen-site-url" className={s.label}>
-          Site URL
-        </label>
-        <Input
-          id="gen-site-url"
-          type="text"
-          defaultValue={settings.siteUrl ?? ''}
-          placeholder="https://example.com"
-          onBlur={(e) =>
-            updateSiteSettings({ siteUrl: e.target.value.trim() || undefined })
-          }
-          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-        />
-        <p className={s.fieldHint}>
-          The published site's absolute origin. Required to emit hreflang tags and sitemap.xml
-          entries.
-        </p>
-      </div>
+      <SiteUrlField
+        currentValue={settings.siteUrl ?? ''}
+        onCommit={(next) => updateSiteSettings({ siteUrl: next })}
+      />
 
       {/* ── Favicon ───────────────────────────────────────────────────────── */}
       <FaviconField
@@ -136,6 +121,71 @@ export function GeneralSection() {
           updateSiteSettings({ faviconUrl: next.trim() || undefined })
         }
       />
+    </div>
+  )
+}
+
+interface SiteUrlFieldProps {
+  currentValue: string
+  /** Commit the normalized origin (trailing slashes stripped), or `undefined` when cleared. */
+  onCommit: (next: string | undefined) => void
+}
+
+/**
+ * Site URL field with on-blur validation. Accepts an empty value (clears the
+ * setting) or an absolute http(s) origin; anything else surfaces an inline
+ * `role="alert"` and is NOT persisted. A valid value has its trailing slashes
+ * stripped so hreflang/sitemap URL composition never doubles a slash.
+ */
+function SiteUrlField({ currentValue, onCommit }: SiteUrlFieldProps) {
+  const [error, setError] = useState<string | null>(null)
+
+  function commit(raw: string) {
+    const trimmed = raw.trim()
+    if (trimmed === '') {
+      setError(null)
+      onCommit(undefined)
+      return
+    }
+    let parsed: URL
+    try {
+      parsed = new URL(trimmed)
+    } catch {
+      setError('Enter a full URL, e.g. https://example.com.')
+      return
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      setError('Site URL must start with http:// or https://.')
+      return
+    }
+    setError(null)
+    onCommit(trimmed.replace(/\/+$/, ''))
+  }
+
+  return (
+    <div className={s.genFieldRow}>
+      <label htmlFor="gen-site-url" className={s.label}>
+        Site URL
+      </label>
+      <Input
+        id="gen-site-url"
+        type="text"
+        defaultValue={currentValue}
+        placeholder="https://example.com"
+        invalid={!!error}
+        onBlur={(e) => commit(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+      />
+      {error ? (
+        <p className={s.fieldHint} role="alert">
+          {error}
+        </p>
+      ) : (
+        <p className={s.fieldHint}>
+          The published site's absolute origin. Required to emit hreflang tags and sitemap.xml
+          entries.
+        </p>
+      )}
     </div>
   )
 }

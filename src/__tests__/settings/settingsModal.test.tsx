@@ -505,6 +505,117 @@ describe('SettingsButton + settingsSlice — section ID alignment (source enforc
 })
 
 // ---------------------------------------------------------------------------
+// 12b — Field-local validation (Site URL + locale prefix/code)
+// ---------------------------------------------------------------------------
+
+describe('SettingsModal — GeneralSection Site URL validation', () => {
+  it('rejects a non-URL value inline and does not persist it', () => {
+    openModal('general', true)
+    render(<SettingsModal />)
+    const input = screen.getByLabelText(/site url/i) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'not a url' } })
+    fireEvent.blur(input)
+    expect(document.querySelector('[role="alert"]')).not.toBeNull()
+    expect(useEditorStore.getState().site?.settings.siteUrl).toBeUndefined()
+  })
+
+  it('rejects a non-http(s) scheme and does not persist it', () => {
+    openModal('general', true)
+    render(<SettingsModal />)
+    const input = screen.getByLabelText(/site url/i) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'ftp://example.com' } })
+    fireEvent.blur(input)
+    expect(document.querySelector('[role="alert"]')).not.toBeNull()
+    expect(useEditorStore.getState().site?.settings.siteUrl).toBeUndefined()
+  })
+
+  it('strips trailing slashes from a valid URL and persists it', () => {
+    openModal('general', true)
+    render(<SettingsModal />)
+    const input = screen.getByLabelText(/site url/i) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'https://example.com/' } })
+    fireEvent.blur(input)
+    expect(useEditorStore.getState().site?.settings.siteUrl).toBe('https://example.com')
+  })
+})
+
+describe('SettingsModal — LanguagesSection validation', () => {
+  /** Seed the editor store with a two-locale site and open the Languages section. */
+  function openLanguagesWithLocales() {
+    const site = makeSite({ pages: [makePage()] })
+    site.settings = {
+      ...site.settings,
+      localization: {
+        defaultLocale: 'de',
+        locales: [
+          { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+          { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        ],
+      },
+    }
+    act(() => {
+      useEditorStore.setState({
+        site,
+        activePageId: 'page-1',
+        isSettingsOpen: true,
+        activeSection: 'languages',
+      } as Parameters<typeof useEditorStore.setState>[0])
+    })
+  }
+
+  it('rejects an invalid locale code on add and does not persist it', () => {
+    openModal('languages', true)
+    render(<SettingsModal />)
+    const codeInput = screen.getByLabelText(/new locale code/i) as HTMLInputElement
+    fireEvent.change(codeInput, { target: { value: 'de/fr' } })
+    fireEvent.click(screen.getByRole('button', { name: /^add$/i }))
+    expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/letters, digits/i)
+    expect(useEditorStore.getState().site?.settings.localization).toBeUndefined()
+  })
+
+  it('rejects a path prefix that duplicates another locale and does not persist it', () => {
+    openLanguagesWithLocales()
+    render(<SettingsModal />)
+    // The `en` locale row's prefix input; setting it to `de` collides with the
+    // default locale's effective prefix (its code).
+    const prefixInput = document.getElementById('lang-path-en') as HTMLInputElement
+    expect(prefixInput).not.toBeNull()
+    fireEvent.change(prefixInput, { target: { value: 'de' } })
+    fireEvent.blur(prefixInput)
+    expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/already used/i)
+    const en = useEditorStore
+      .getState()
+      .site?.settings.localization?.locales.find((l) => l.code === 'en')
+    expect(en?.pathPrefix).toBeUndefined()
+  })
+
+  it('rejects a path prefix with an illegal character and does not persist it', () => {
+    openLanguagesWithLocales()
+    render(<SettingsModal />)
+    const prefixInput = document.getElementById('lang-path-en') as HTMLInputElement
+    fireEvent.change(prefixInput, { target: { value: 'en/us' } })
+    fireEvent.blur(prefixInput)
+    expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/URL-safe segment/i)
+    const en = useEditorStore
+      .getState()
+      .site?.settings.localization?.locales.find((l) => l.code === 'en')
+    expect(en?.pathPrefix).toBeUndefined()
+  })
+
+  it('persists a valid, unique path prefix', () => {
+    openLanguagesWithLocales()
+    render(<SettingsModal />)
+    const prefixInput = document.getElementById('lang-path-en') as HTMLInputElement
+    fireEvent.change(prefixInput, { target: { value: 'english' } })
+    fireEvent.blur(prefixInput)
+    const en = useEditorStore
+      .getState()
+      .site?.settings.localization?.locales.find((l) => l.code === 'en')
+    expect(en?.pathPrefix).toBe('english')
+  })
+})
+
+// ---------------------------------------------------------------------------
 // 13 — WCAG 2.4.7 — Input focus rings (source-scan enforcement)
 // ---------------------------------------------------------------------------
 

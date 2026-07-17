@@ -33,6 +33,20 @@ const FALLBACK_OPTIONS = [
   { value: 'hide', label: 'Hide untranslated pages' },
 ]
 
+/** A single URL-safe path segment: letters, digits, hyphen, underscore. No slashes, dots, or whitespace. */
+const PATH_SEGMENT_PATTERN = /^[a-z0-9-_]+$/i
+/** BCP-47-ish locale code: letters, digits, hyphen (e.g. `de`, `fr-CH`). */
+const LOCALE_CODE_PATTERN = /^[a-z0-9-]+$/i
+
+/**
+ * The path segment a locale is actually served under: its explicit
+ * `pathPrefix` when set, else its `code` (mirrors `resolveSiteLocales`). Used
+ * for duplicate detection so two locales can never resolve to the same prefix.
+ */
+function effectivePrefix(locale: LocaleConfig): string {
+  return (locale.pathPrefix?.trim() || locale.code).toLowerCase()
+}
+
 export function LanguagesSection() {
   const { site, error, updateSiteSettings } = useSiteSettingsController()
 
@@ -67,9 +81,31 @@ export function LanguagesSection() {
     }
   }
 
+  /**
+   * Validate a locale's proposed `pathPrefix` before it is committed. Empty is
+   * valid (the code becomes the effective prefix). A non-empty value must be a
+   * single URL-safe segment and must not collide with any OTHER locale's
+   * effective prefix. Returns an error message, or null when the value is safe
+   * to persist.
+   */
+  function validatePathPrefix(code: string, rawPrefix: string): string | null {
+    const trimmed = rawPrefix.trim()
+    if (trimmed === '') return null
+    if (!PATH_SEGMENT_PATTERN.test(trimmed)) {
+      return 'Use a single URL-safe segment (letters, digits, hyphen, underscore).'
+    }
+    const candidate = trimmed.toLowerCase()
+    const collides = locales.some((l) => l.code !== code && effectivePrefix(l) === candidate)
+    if (collides) return `"${trimmed}" is already used by another locale.`
+    return null
+  }
+
   function handleAddLocale(code: string, label: string): string | null {
     const trimmedCode = code.trim()
     if (!trimmedCode) return 'Locale code is required.'
+    if (!LOCALE_CODE_PATTERN.test(trimmedCode)) {
+      return 'Locale codes use letters, digits, and hyphens only (e.g. "de", "fr-CH").'
+    }
     const base = currentOrSeededBase()
     if (base.locales.some((l) => l.code === trimmedCode)) {
       return `"${trimmedCode}" is already configured.`
@@ -124,6 +160,7 @@ export function LanguagesSection() {
                 key={locale.code}
                 locale={locale}
                 isDefault={locale.code === (localization?.defaultLocale ?? defaultCode)}
+                validatePrefix={(raw) => validatePathPrefix(locale.code, raw)}
                 onUpdate={(patch) => updateLocale(locale.code, patch)}
                 onRemove={() => removeLocale(locale.code)}
               />
@@ -142,15 +179,28 @@ export function LanguagesSection() {
 interface LocaleRowProps {
   locale: LocaleConfig
   isDefault: boolean
+  /** Returns an inline error for a proposed path prefix, or null when valid. */
+  validatePrefix: (rawPrefix: string) => string | null
   onUpdate: (patch: Partial<LocaleConfig>) => void
   onRemove: () => void
 }
 
-function LocaleRow({ locale, isDefault, onUpdate, onRemove }: LocaleRowProps) {
+function LocaleRow({ locale, isDefault, validatePrefix, onUpdate, onRemove }: LocaleRowProps) {
   const publishedId = `lang-published-${locale.code}`
   const fallbackId = `lang-fallback-${locale.code}`
   const pathId = `lang-path-${locale.code}`
   const domainId = `lang-domain-${locale.code}`
+  const [prefixError, setPrefixError] = useState<string | null>(null)
+
+  function commitPrefix(raw: string) {
+    const error = validatePrefix(raw)
+    if (error) {
+      setPrefixError(error)
+      return
+    }
+    setPrefixError(null)
+    onUpdate({ pathPrefix: raw.trim() || undefined })
+  }
 
   return (
     <div className={s.localeRow}>
@@ -212,9 +262,15 @@ function LocaleRow({ locale, isDefault, onUpdate, onRemove }: LocaleRowProps) {
             defaultValue={locale.pathPrefix ?? ''}
             placeholder={isDefault ? '/' : locale.code}
             disabled={isDefault}
-            onBlur={(e) => onUpdate({ pathPrefix: e.target.value.trim() || undefined })}
+            invalid={!!prefixError}
+            onBlur={(e) => commitPrefix(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
           />
+          {prefixError && (
+            <p role="alert" className={s.localeError}>
+              {prefixError}
+            </p>
+          )}
         </div>
 
         <div className={s.localeField}>
