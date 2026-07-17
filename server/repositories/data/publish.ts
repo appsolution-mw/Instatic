@@ -37,7 +37,7 @@ import { readFeaturedMediaCell } from '@core/data/cells'
 import { getDataRow } from './rows'
 import { nextDataRowVersionNumber } from './versions'
 import { isoDate } from '@core/utils/isoDate'
-import { parseRowLocalizations } from '@core/page-tree'
+import { parseRowLocalizations, type RowLocalizations } from '@core/page-tree'
 
 // ---------------------------------------------------------------------------
 // Internal row shapes
@@ -69,6 +69,7 @@ interface PublishedDataRowQueryRow {
 interface PreviousPublishedRouteRow {
   previous_slug: string
   previous_route_base: string
+  previous_localizations_json: unknown
 }
 
 interface DataRowRedirectRow {
@@ -91,6 +92,14 @@ interface MediaAssetRow {
 export interface PreviousPublishedRoute {
   slug: string
   routeBase: string
+  /**
+   * The translation map frozen into the previously-active
+   * `data_row_versions` row. Together with `slug` it determines the OLD
+   * effective per-locale URL of the row, so the incremental publish can
+   * prune stale localized artefacts when a locale's slug override changed
+   * or was deleted — not just when the primary slug moved.
+   */
+  localizations: RowLocalizations | undefined
 }
 
 export interface PersistDataRowPublishResult {
@@ -228,7 +237,8 @@ async function readPreviousPublishedRoute(
 ): Promise<PreviousPublishedRoute | null> {
   const { rows } = await db<PreviousPublishedRouteRow>`
     select data_row_versions.slug as previous_slug,
-           data_tables.route_base as previous_route_base
+           data_tables.route_base as previous_route_base,
+           data_row_versions.localizations_json as previous_localizations_json
     from data_rows
     join data_tables on data_tables.id = data_rows.table_id
     join data_row_versions on data_row_versions.id = data_rows.active_version_id
@@ -238,7 +248,11 @@ async function readPreviousPublishedRoute(
     limit 1
   `
   return rows[0]
-    ? { slug: rows[0].previous_slug, routeBase: rows[0].previous_route_base }
+    ? {
+        slug: rows[0].previous_slug,
+        routeBase: rows[0].previous_route_base,
+        localizations: parseRowLocalizations(rows[0].previous_localizations_json),
+      }
     : null
 }
 

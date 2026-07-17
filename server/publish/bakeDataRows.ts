@@ -28,6 +28,7 @@
 
 import type { DbClient } from '../db/client'
 import type { SiteCssBundle } from '@core/publisher'
+import type { PublishedDataRow } from '@core/data/schemas'
 import { resolveTemplateChain } from '@core/templates'
 import { normalizeRouteBase } from '@core/templates/templateMatching'
 import { hasLocaleTranslation, resolveSiteLocales } from '@core/page-tree'
@@ -99,7 +100,18 @@ export async function bakePublishedDataRowArtefacts(
 
   for (const route of routes) {
     if (!hasEntryChain(route.tableSlug)) continue
-    const row = await getPublishedDataRowByRoute(db, route.tableRouteBase, route.rowSlug)
+
+    // The row fetch sits in its own try so a throwing lookup skips ONLY this
+    // route — matching the per-artefact catches below. Letting it propagate
+    // would abort the whole bake and (via the caller's outer catch in
+    // `publishSite.ts`) discard the entire freshly-baked slot before the swap.
+    let row: PublishedDataRow | null
+    try {
+      row = await getPublishedDataRowByRoute(db, route.tableRouteBase, route.rowSlug)
+    } catch (err) {
+      console.error('[publish:site] failed to load row for', route.tableRouteBase, route.rowSlug, '(falls through to live renderer):', err)
+      continue
+    }
     if (!row) continue
 
     for (const locale of publishedLocales) {

@@ -109,14 +109,15 @@ function effectiveLocaleSlug(
  *      (old URL no longer valid) — unchanged from before localization.
  *   2. Look up the table route info and site snapshot.
  *   3. Per published locale: remove the old artefact if THIS locale's
- *      effective slug moved (a locale with no override inherits a primary
- *      rename; there's no stored "previous localizations", so the old
- *      effective slug is derived from the OLD primary slug + the row's
- *      CURRENT locale override — the same override the new slug uses, so an
- *      unchanged override never triggers a spurious removal); skip baking
- *      (and remove any stale artefact) when the hide-rule applies; otherwise
- *      render through the template (stamping `publishVersion` + `locale`)
- *      and write the artefact into the active slot.
+ *      effective slug moved. The old effective slug comes from the OLD
+ *      primary slug + the OLD translation map (`previousRoute.localizations`,
+ *      frozen into the previously-active `data_row_versions` row), so every
+ *      move is caught: a primary rename inherited by an override-less
+ *      locale, a changed locale slug override, and a deleted override
+ *      falling back to the primary slug. Then skip baking (and remove any
+ *      stale artefact) when the hide-rule applies; otherwise render through
+ *      the template (stamping `publishVersion` + `locale`) and write the
+ *      artefact into the active slot.
  */
 async function writeDataRowArtefact(
   db: DbClient,
@@ -155,13 +156,15 @@ async function writeDataRowArtefact(
     const newSlug = effectiveLocaleSlug(publishedDataRow.localizations, locale, publishedRow.slug)
     const newPath = locale.basePath + publicDataPath(tableInfo.tableRouteBase, newSlug)
 
-    // Secondary-locale stale-path cleanup: a locale with no slug override
-    // inherits the primary slug, so a primary rename also moves its
-    // effective URL. Mirrors the primary-locale removal above, generalized
-    // per locale.
+    // Secondary-locale stale-path cleanup, mirroring the primary-locale
+    // removal above per locale. The OLD effective slug is derived entirely
+    // from the previous version's frozen state (primary slug + translation
+    // map), so every kind of move prunes its stale artefact: a primary
+    // rename inherited by an override-less locale, a changed locale slug
+    // override, and a deleted override falling back to the primary slug.
     if (!locale.isDefault && previousRoute) {
-      const oldSlug = effectiveLocaleSlug(publishedDataRow.localizations, locale, previousRoute.slug)
-      if (previousRouteChanged({ slug: oldSlug, routeBase: previousRoute.routeBase }, newSlug)) {
+      const oldSlug = effectiveLocaleSlug(previousRoute.localizations, locale, previousRoute.slug)
+      if (previousRouteChanged({ ...previousRoute, slug: oldSlug }, newSlug)) {
         const oldPath = locale.basePath + publicDataPath(previousRoute.routeBase, oldSlug)
         await removeArtefactInPlace(uploadsDir, oldPath).catch((err) => {
           console.error('[publish:row] failed to remove stale artefact at', oldPath, err)
