@@ -44,8 +44,15 @@ import type { Page, PageNode, SiteDocument } from '@core/page-tree'
 import type { SourceRequestContext } from '@core/loops/types'
 import { registry } from '@core/module-engine'
 import { loopSourceRegistry } from '@core/loops/registry'
-import { renderNode, type RenderConfig, type RenderAccumulators } from '@core/publisher'
+import {
+  buildLocaleNav,
+  renderNode,
+  type RenderAccumulators,
+  type RenderConfig,
+  type ResolvedLocaleNav,
+} from '@core/publisher'
 import { buildPageFrame, buildRouteFrame, buildSiteFrame } from '@core/templates/contextFrames'
+import { isTemplatePage } from '@core/templates'
 import { localizePage, resolveSiteLocales } from '@core/page-tree'
 import { prefetchLoopData } from '../../publish/loopPrefetch'
 import { getOrRender } from '../../publish/renderCache'
@@ -130,6 +137,7 @@ async function renderHoleFragment(
   pageUrl: URL,
   request: SourceRequestContext,
   localeCode: string | undefined,
+  localeNav: ResolvedLocaleNav | undefined,
 ): Promise<string> {
   const route = buildRouteFrame(pageUrl.toString())
   const loopData = await prefetchLoopData(page, site, db, pageUrl, {
@@ -153,6 +161,10 @@ async function renderHoleFragment(
     // node inside a dynamic subtree) still carries the right locale — absent
     // for the default locale, matching the top-level page render.
     localeCode,
+    // Pre-resolved language nav for any `base.locale-switcher` inside this
+    // subtree — same threading the full-page render gets, so a switcher
+    // placed in a dynamic region doesn't vanish from the fetched fragment.
+    localeNav,
   }
   const acc: RenderAccumulators = {
     cssMap: new Map(),
@@ -243,6 +255,18 @@ export async function handleHoleRequest(
   const node = page.nodes[nodeId]!
   const localeCode = locale.isDefault ? undefined : locale.code
 
+  // Language nav for `base.locale-switcher` nodes inside the fragment —
+  // composed from the UNTRANSLATED `foundPage` (the `page` above is the
+  // overlaid document; its slug must not drive URL composition — see
+  // `buildLocaleNav`). A hole inside a per-entry content template has no
+  // entry context (known v1 limitation above), so its switcher links each
+  // locale's root instead of per-row URLs.
+  const localeNav = buildLocaleNav({
+    settings: snap.site.settings,
+    localeCode,
+    target: isTemplatePage(foundPage) ? { kind: 'roots' } : { kind: 'page', page: foundPage },
+  })
+
   // Reconstruct the originating page URL forwarded by the runtime (`u`). Falls
   // back to the page's own permalink when absent (older runtime / direct hit).
   const pageUrlRaw = url.searchParams.get('u') ?? buildPageFrame(page).permalink
@@ -267,7 +291,7 @@ export async function handleHoleRequest(
       slug: route.slug,
       cookies: parseCookies(req.headers.get('cookie')),
     }
-    const html = await renderHoleFragment(nodeId, page, snap.site, ctx.db, pageUrl, request, localeCode)
+    const html = await renderHoleFragment(nodeId, page, snap.site, ctx.db, pageUrl, request, localeCode, localeNav)
     return new Response(html, {
       status: 200,
       headers: {
@@ -295,7 +319,7 @@ export async function handleHoleRequest(
       queryString: `v=${currentVersion}&${localeCode ? `locale=${localeCode}&` : ''}${normalizeQuery(pageUrl.searchParams)}`,
     },
     async () => {
-      const html = await renderHoleFragment(nodeId, page, snap.site, ctx.db, pageUrl, request, localeCode)
+      const html = await renderHoleFragment(nodeId, page, snap.site, ctx.db, pageUrl, request, localeCode, localeNav)
       return {
         body: html,
         headers: { 'content-type': 'text/html; charset=utf-8' },

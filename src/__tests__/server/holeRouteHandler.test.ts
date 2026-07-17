@@ -26,6 +26,9 @@ import { HOLE_RUNTIME_JS } from '../../../server/publish/holeRuntime'
 import { handleServerRequest } from '../../../server/router'
 import { makeModule } from '../publisher/helpers'
 import { registry } from '../../core/module-engine/registry'
+// Registers `base.locale-switcher` in the singleton registry the hole handler
+// renders through (the switcher-in-a-fragment tests below exercise it).
+import '@modules/base/locale-switcher'
 
 // ---------------------------------------------------------------------------
 // Snapshot fixture
@@ -622,5 +625,65 @@ describe('handleHoleRequest — locale parameter', () => {
 
     expect(res.status).toBe(200)
     expect(await res.text()).toContain('Hello from hole')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// handleHoleRequest — locale switcher inside a hole fragment
+// ---------------------------------------------------------------------------
+
+describe('handleHoleRequest — locale switcher inside a hole fragment', () => {
+  it('threads localeNav: a secondary-locale fragment links the default locale at the PRIMARY slug', async () => {
+    const snapshot = makeLocalizedSnapshot()
+    const page = snapshot.site.pages[0]
+    // Translated slug for the page — the fragment's default-locale link must
+    // still use the PRIMARY slug ('test'), never the translated one.
+    page.localizations = {
+      de: { ...page.localizations?.de, slug: 'pruefung' },
+    }
+    // A switcher node inside the page (fragment-rendered directly by nodeId;
+    // deliberately not appended to root.children so sibling fixtures that
+    // render `root` are unaffected).
+    page.nodes['switcher-node'] = {
+      id: 'switcher-node',
+      moduleId: 'base.locale-switcher',
+      props: {},
+      breakpointOverrides: {},
+      children: [],
+      classIds: [],
+    }
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const url = new URL(`http://localhost/_instatic/hole/switcher-node?v=${version}&locale=de`)
+    const res = await handleHoleRequest(new Request(url), url, { db })
+
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    expect(html).toContain('<a href="/test" hreflang="en" lang="en">English</a>')
+    expect(html).toContain('<span aria-current="true" lang="de">Deutsch</span>')
+    expect(html).not.toContain('pruefung')
+  })
+
+  it('renders the switcher on a default-locale fragment too, marking the default current', async () => {
+    const snapshot = makeLocalizedSnapshot()
+    snapshot.site.pages[0].nodes['switcher-node'] = {
+      id: 'switcher-node',
+      moduleId: 'base.locale-switcher',
+      props: {},
+      breakpointOverrides: {},
+      children: [],
+      classIds: [],
+    }
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const url = new URL(`http://localhost/_instatic/hole/switcher-node?v=${version}`)
+    const res = await handleHoleRequest(new Request(url), url, { db })
+
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    expect(html).toContain('<span aria-current="true" lang="en">English</span>')
+    expect(html).toContain('<a href="/de/test" hreflang="de" lang="de">Deutsch</a>')
   })
 })
