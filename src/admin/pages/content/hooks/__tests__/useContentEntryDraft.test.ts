@@ -12,6 +12,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { DataRow, DataTable } from '@core/data/schemas'
 import type { SiteSettings } from '@core/page-tree'
 import { translatableRowSourceHash } from '@core/page-tree'
+import { slugFromTitle } from '@core/utils/slug'
 import { useContentEntryDraft } from '../useContentEntryDraft'
 import { rowFieldTranslatable } from '../rowLocaleDraft'
 
@@ -187,6 +188,19 @@ describe('useContentEntryDraft per-locale editing', () => {
     // A field with no override inherits — effective value is empty.
     expect(result.current.slug).toBe('')
     expect(result.current.primarySlug).toBe('hello')
+  })
+
+  it('normalizes a localized slug through the same normaliser as the primary path', () => {
+    const { result } = renderDraft(fakeRow({ title: 'Hello', slug: 'hello' }), opts)
+
+    act(() => result.current.setActiveLocale('de'))
+    act(() => result.current.setSlug('Hallo Welt Über'))
+    // The secondary path runs the SAME normaliser as the primary slug field
+    // (`slugFromTitle`), so the raw input becomes a routable slug — lower-cased,
+    // spaces → hyphens — instead of being stored verbatim.
+    expect(result.current.slug).toBe(slugFromTitle('Hallo Welt Über'))
+    expect(result.current.slug).toMatch(/^[a-z0-9-]+$/)
+    expect(result.current.slug.startsWith('hallo-welt')).toBe(true)
   })
 
   it('clearing a translated field removes the override key (inherit)', () => {

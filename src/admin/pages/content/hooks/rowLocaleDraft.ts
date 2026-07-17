@@ -15,6 +15,7 @@
  */
 import { POST_TYPE_FIELD_SLUG, type DataTable } from '@core/data/schemas'
 import { isTranslatableDataField } from '@core/data/fields'
+import { slugFromTitle } from '@core/utils/slug'
 import {
   translatableRowSourceHash,
   type LocaleContentOverride,
@@ -111,7 +112,14 @@ export function setLocaleCell(
   return pruneLocale({ ...localizations, [locale]: entry }, locale)
 }
 
-/** Write the localized slug override; a blank value inherits the primary slug. */
+/**
+ * Write the localized slug override; a blank value inherits the primary slug.
+ *
+ * The raw input is normalised through `slugFromTitle` — the SAME normaliser the
+ * primary row-slug path uses (`useContentEntryDraft.persistedSlug`) — so a
+ * localized slug like "Hallo Welt" becomes "hallo-welt". Storing the raw string
+ * would produce unroutable URLs in the router, hreflang links, sitemap, and nav.
+ */
 export function setLocaleSlug(
   localizations: RowLocalizations,
   locale: string,
@@ -119,13 +127,13 @@ export function setLocaleSlug(
   ctx: StampContext,
 ): RowLocalizations {
   const current = localizations[locale] ?? {}
-  const trimmed = slug.trim()
+  const normalized = slugFromTitle(slug)
   let entry: LocaleContentOverride
-  if (trimmed === '') {
+  if (normalized === '') {
     const { slug: _drop, ...rest } = current
     entry = rest
   } else {
-    entry = stamp({ ...current, slug: trimmed }, ctx.primaryCells, ctx.primarySlug, ctx.isTranslatableField)
+    entry = stamp({ ...current, slug: normalized }, ctx.primaryCells, ctx.primarySlug, ctx.isTranslatableField)
   }
   return pruneLocale({ ...localizations, [locale]: entry }, locale)
 }
