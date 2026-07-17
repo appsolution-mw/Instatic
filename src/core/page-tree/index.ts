@@ -110,6 +110,7 @@ export {
   normalizePageSlug,
   pageSlugError,
   pageSlugDuplicateError,
+  localizedPageSlugDuplicateError,
   createUniquePageSlug,
   pagePublicPath,
   isHomePage,

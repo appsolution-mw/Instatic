@@ -19,7 +19,8 @@
  */
 import { describe, it, expect, beforeEach } from 'bun:test'
 import { useEditorStore } from '@site/store/store'
-import { DEFAULT_SITE_SETTINGS } from '@core/page-tree'
+import { DEFAULT_SITE_SETTINGS, translatableSourceHash, translationStatusFor } from '@core/page-tree'
+import { registry, isTranslatableProp } from '@core/module-engine'
 import type { SiteDocument, SiteSettings } from '@core/page-tree'
 import { subscribeToasts, __resetToastBusForTests } from '@ui/components/Toast/toastBus'
 import type { Toast } from '@ui/components/Toast/toastBus'
@@ -82,6 +83,9 @@ function loadDe(): void {
 function page() {
   return useEditorStore.getState().site!.pages[0]
 }
+
+const isTranslatable = (nodeType: string, propKey: string) =>
+  isTranslatableProp(registry.get(nodeType), propKey)
 
 beforeEach(() => {
   __resetToastBusForTests()
@@ -361,6 +365,26 @@ describe('updateLocaleSlug', () => {
     useEditorStore.getState().updateLocaleSlug('page-1', '')
     expect(page().localizations).toBeUndefined()
   })
+
+  it('stamps sourceHash when a slug-only override creates the locale entry', () => {
+    loadDe()
+    useEditorStore.getState().updateLocaleSlug('page-1', 'startseite')
+    expect(page().localizations?.de?.sourceHash).toMatch(/^[0-9a-f]{16}$/)
+  })
+
+  it('derives status "current" (not "outdated") for a slug-only override', () => {
+    loadDe()
+    useEditorStore.getState().updateLocaleSlug('page-1', 'startseite')
+    expect(translationStatusFor(page(), 'de', isTranslatable)).toBe('current')
+  })
+
+  it('does not overwrite an existing sourceHash from a prior tree write', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    const hash = page().localizations!.de!.sourceHash
+    useEditorStore.getState().updateLocaleSlug('page-1', 'startseite')
+    expect(page().localizations!.de!.sourceHash).toBe(hash)
+  })
 })
 
 describe('updateLocaleSeo', () => {
@@ -375,6 +399,13 @@ describe('updateLocaleSeo', () => {
     useEditorStore.getState().updateLocaleSeo('page-1', { title: 'Titel' })
     useEditorStore.getState().updateLocaleSeo('page-1', { title: '' })
     expect(page().localizations).toBeUndefined()
+  })
+
+  it('stamps sourceHash when an SEO-only override creates the locale entry', () => {
+    loadDe()
+    useEditorStore.getState().updateLocaleSeo('page-1', { title: 'Titel' })
+    expect(page().localizations?.de?.sourceHash).toBe(translatableSourceHash(page(), isTranslatable))
+    expect(translationStatusFor(page(), 'de', isTranslatable)).toBe('current')
   })
 })
 

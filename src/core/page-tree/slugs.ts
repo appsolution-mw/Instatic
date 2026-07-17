@@ -1,4 +1,5 @@
 import type { Page } from './page'
+import { localizedPageSlug } from './localize'
 
 const RESERVED_PUBLIC_SLUGS = new Set(['admin', 'api', 'assets', 'health'])
 
@@ -35,6 +36,31 @@ export function pageSlugDuplicateError(
     page.slug === slug && page.id !== currentPageId
   )
   return duplicate ? `Duplicate page slug "/${slug}".` : null
+}
+
+/**
+ * Field-local validation for a per-locale slug override: the candidate must not
+ * collide with any OTHER page's EFFECTIVE slug in the same secondary locale.
+ * The effective slug of another page is its locale override when present, else
+ * its primary slug (`localizedPageSlug(other, localeCode, false)`) — the exact
+ * value the public router matches on — so the check catches collisions against
+ * both explicitly-translated and inherited slugs.
+ *
+ * `currentPageId` excludes the page being edited so re-entering its own slug is
+ * never flagged. An empty candidate (inherit) is caller-skipped: an inheriting
+ * page shares the primary slug, which is already guaranteed unique among primary
+ * slugs, so no locale-level check is needed.
+ */
+export function localizedPageSlugDuplicateError(
+  slug: string,
+  pages: Page[],
+  currentPageId: string | undefined,
+  localeCode: string,
+): string | null {
+  const duplicate = pages.find(
+    (page) => page.id !== currentPageId && localizedPageSlug(page, localeCode, false) === slug,
+  )
+  return duplicate ? `Another page already uses "/${slug}" in this locale.` : null
 }
 
 /**

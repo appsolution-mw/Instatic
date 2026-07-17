@@ -19,7 +19,7 @@
  */
 
 import type { Draft } from 'mutative'
-import type { NodeTree, Page, PageNode } from '@core/page-tree'
+import type { LocaleContentOverride, NodeTree, Page, PageNode } from '@core/page-tree'
 import { resolveSiteLocales, translatableSourceHash, updateNodeProps as applyNodeProps } from '@core/page-tree'
 import { registry, isTranslatableProp } from '@core/module-engine'
 import { pushToast } from '@ui/components/Toast'
@@ -65,6 +65,22 @@ export function activeSecondaryLocale(
  */
 function isTranslatablePropKey(nodeType: string, propKey: string): boolean {
   return isTranslatableProp(registry.get(nodeType), propKey)
+}
+
+/**
+ * Stamp the primary translatable-surface hash onto a locale override the first
+ * time it gains content (`sourceHash === undefined`), so translation status can
+ * later detect primary-copy drift. This is the single stamping rule shared by
+ * every write that CREATES a locale entry — the prop-write redirect here and the
+ * slug/SEO locale actions — so a slug-only or SEO-only translation is treated as
+ * `current`, not perpetually `outdated`. The write that calls this never changes
+ * the primary props, so hashing the (draft) page is correct. Idempotent: a
+ * second call on an already-stamped entry is a no-op.
+ */
+export function stampLocaleSourceHash(page: Page, entry: LocaleContentOverride): void {
+  if (entry.sourceHash === undefined) {
+    entry.sourceHash = translatableSourceHash(page, isTranslatablePropKey)
+  }
 }
 
 /**
@@ -259,12 +275,7 @@ export function buildMutateNodeProps(deps: MutateNodePropsDeps) {
         }
       }
       if (!changed) return false
-      // Stamp the primary translatable-surface hash the first time this locale
-      // gains content, so translation status can detect later drift. The primary
-      // props are unchanged by this write, so hashing the draft page is correct.
-      if (entry.sourceHash === undefined) {
-        entry.sourceHash = translatableSourceHash(page, isTranslatablePropKey)
-      }
+      stampLocaleSourceHash(page, entry)
       return true
     }, coalesceKey)
   }

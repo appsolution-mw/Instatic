@@ -16,7 +16,7 @@
 
 import { normalizePageSlug } from '@core/page-tree'
 import type { LocaleContentOverride, Page } from '@core/page-tree'
-import { activeSecondaryLocale, resolveActivePageId } from './localeGate'
+import { activeSecondaryLocale, resolveActivePageId, stampLocaleSourceHash } from './localeGate'
 import type { SiteSlice, SiteSliceHelpers } from './types'
 
 type LocaleActions = Pick<
@@ -83,7 +83,11 @@ export function createLocaleActions(helpers: SiteSliceHelpers): LocaleActions {
         }
         if (current === normalized) return false
         if (!page.localizations) page.localizations = {}
-        ;(page.localizations[locale] ??= {}).slug = normalized
+        const entry = (page.localizations[locale] ??= {})
+        entry.slug = normalized
+        // A slug-only override still counts as a translation; stamp the source
+        // hash on creation so it derives status `current`, not `outdated`.
+        stampLocaleSourceHash(page, entry)
         return true
       })
     },
@@ -119,7 +123,12 @@ export function createLocaleActions(helpers: SiteSliceHelpers): LocaleActions {
           return false
         }
         if (seo.title === undefined && seo.description === undefined) delete entry.seo
-        else entry.seo = seo
+        else {
+          entry.seo = seo
+          // An SEO-only override still counts as a translation; stamp the source
+          // hash on creation so it derives status `current`, not `outdated`.
+          stampLocaleSourceHash(page, entry)
+        }
         pruneLocaleOverride(page, locale)
         return true
       })
