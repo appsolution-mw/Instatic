@@ -1,4 +1,5 @@
 import type { EditorStore, EditorStoreSliceCreator } from '@site/store/types'
+import { pushToast } from '@ui/components/Toast'
 import { clearCanvasSelectionDraft } from './selectionSlice'
 import {
   LEFT_SIDEBAR_DEFAULT_WIDTH,
@@ -490,12 +491,17 @@ export const createUiSlice: EditorStoreSliceCreator<UiSlice> = (set, get) => ({
     // Closing the editor hides the panel and clears both file + buffer.
     set({ activeEditorFileId: null, activeCodeBuffer: null, codeEditorPanelOpen: false }),
 
-  setActiveDocument: (doc) =>
+  setActiveDocument: (doc) => {
+    // Visual Components are always edited in the primary language. Entering a VC
+    // document while a secondary locale is active resets to primary — surfaced
+    // once, after the state write, via the toast bus.
+    const resetLocale = doc?.kind === 'visualComponent' && get().activeLocale !== null
     set((state) => {
         const prevDoc = state.activeDocument
         state.activeDocument = doc
 
         if (doc?.kind === 'visualComponent') {
+          if (resetLocale) state.activeLocale = null
           // Entering VC mode: capture the page we came from IF the previous
           // activeDocument was null (the default page canvas). Coming from an
           // explicit page doc or another VC → leave previousActivePageId as-is.
@@ -518,7 +524,16 @@ export const createUiSlice: EditorStoreSliceCreator<UiSlice> = (set, get) => ({
         if (!isSameActiveDocument(prevDoc, doc)) {
           clearCanvasSelectionDraft(state)
         }
-      }),
+      })
+    if (resetLocale) {
+      pushToast({
+        kind: 'info',
+        title: 'Switched to the primary language',
+        body: 'Visual Components are edited in the primary language.',
+        location: 'site-editor',
+      })
+    }
+  },
 
   exitVisualComponentMode: () =>
     set((state) => {

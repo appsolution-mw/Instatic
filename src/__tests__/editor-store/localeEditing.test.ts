@@ -1,0 +1,374 @@
+/**
+ * Secondary-locale editing mode (P2-3).
+ *
+ * When a secondary locale is active AND the active document is a page:
+ *   - Translatable prop writes (`updateNodeProps`) are REDIRECTED into
+ *     `page.localizations[locale].tree[nodeId][prop]` (node.props untouched).
+ *     The first write creating the locale entry stamps `sourceHash`.
+ *   - A patch touching any NON-translatable prop is blocked wholesale (toast).
+ *   - Every structural op (`insertNode`, `deleteNode`, `moveNode`,
+ *     `duplicateNode`, `wrapNode`, `renameNode`, breakpoint overrides, lock /
+ *     hide) is blocked with a single toast.
+ *   - Redirected writes ride the SAME historic-mutation path → undo/redo works.
+ *
+ * With `activeLocale === null` (primary) behaviour is identical to before.
+ * Switching to a Visual Component document while a secondary locale is active
+ * resets the locale to primary (info toast). Locale actions
+ * (`resetNodeLocaleOverride`, `updateLocaleSlug`, `updateLocaleSeo`) manage the
+ * override layer and prune empty entries.
+ */
+import { describe, it, expect, beforeEach } from 'bun:test'
+import { useEditorStore } from '@site/store/store'
+import { DEFAULT_SITE_SETTINGS } from '@core/page-tree'
+import type { SiteDocument, SiteSettings } from '@core/page-tree'
+import { subscribeToasts, __resetToastBusForTests } from '@ui/components/Toast/toastBus'
+import type { Toast } from '@ui/components/Toast/toastBus'
+import { makeNode, makePage, makeSite, makeVC } from '../fixtures'
+
+// Register the modules the fixtures reference into the global registry.
+import '@modules/base/text'
+import '@modules/base/button'
+import '@modules/base/container'
+import '@modules/base/body'
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+function localizedSettings(): SiteSettings {
+  const settings = structuredClone(DEFAULT_SITE_SETTINGS)
+  settings.localization = {
+    defaultLocale: 'en',
+    locales: [
+      { code: 'en', label: 'English', published: true, fallback: 'primary' },
+      { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+    ],
+  }
+  return settings
+}
+
+/** A page with a translatable text node and a button (label + href). */
+function localizedSite(): SiteDocument {
+  const root = makeNode({ id: 'root', moduleId: 'base.body', children: ['text-1', 'btn-1'] })
+  const text = makeNode({ id: 'text-1', moduleId: 'base.text', props: { text: 'Hello' } })
+  const btn = makeNode({ id: 'btn-1', moduleId: 'base.button', props: { label: 'Click', href: '/x' } })
+  const page = makePage({
+    id: 'page-1',
+    slug: 'index',
+    title: 'Home',
+    rootNodeId: 'root',
+    nodes: { root, 'text-1': text, 'btn-1': btn },
+  })
+  return makeSite({
+    pages: [page],
+    settings: localizedSettings(),
+    visualComponents: [makeVC({ id: 'vc-1', name: 'Card' })],
+  })
+}
+
+let toasts: Toast[] = []
+let unsub: (() => void) | null = null
+
+function loadDe(): void {
+  useEditorStore.getState().loadSite(localizedSite())
+  useEditorStore.getState().setActiveLocale('de')
+}
+
+function page() {
+  return useEditorStore.getState().site!.pages[0]
+}
+
+beforeEach(() => {
+  __resetToastBusForTests()
+  toasts = []
+  unsub?.()
+  unsub = subscribeToasts((list) => {
+    toasts = [...list]
+  })
+  useEditorStore.setState({
+    site: null,
+    activePageId: null,
+    activeDocument: null,
+    activeLocale: null,
+    _historyPast: [],
+    _historyFuture: [],
+    _historyCoalesceKey: null,
+    canUndo: false,
+    canRedo: false,
+    selectedNodeId: null,
+    selectedNodeIds: [],
+    hoveredNodeId: null,
+    hasUnsavedChanges: false,
+  })
+})
+
+// ---------------------------------------------------------------------------
+// setActiveLocale validation
+// ---------------------------------------------------------------------------
+
+describe('setActiveLocale', () => {
+  it('accepts a known secondary locale', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    useEditorStore.getState().setActiveLocale('de')
+    expect(useEditorStore.getState().activeLocale).toBe('de')
+  })
+
+  it('maps the default locale to null (primary)', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    useEditorStore.getState().setActiveLocale('en')
+    expect(useEditorStore.getState().activeLocale).toBeNull()
+  })
+
+  it('maps an unknown locale to null', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    useEditorStore.getState().setActiveLocale('fr')
+    expect(useEditorStore.getState().activeLocale).toBeNull()
+  })
+
+  it('is reset to null by loadSite', () => {
+    loadDe()
+    expect(useEditorStore.getState().activeLocale).toBe('de')
+    useEditorStore.getState().loadSite(localizedSite())
+    expect(useEditorStore.getState().activeLocale).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Prop-write redirection
+// ---------------------------------------------------------------------------
+
+describe('secondary-locale prop redirection', () => {
+  it('routes a translatable prop into localizations and leaves node.props untouched', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+
+    expect(page().nodes['text-1'].props.text).toBe('Hello')
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+  })
+
+  it('stamps sourceHash on the first write creating the locale entry', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    const hash = page().localizations?.de?.sourceHash
+    expect(hash).toMatch(/^[0-9a-f]{16}$/)
+  })
+
+  it('does not re-stamp sourceHash on a later write', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    const hash = page().localizations!.de!.sourceHash
+    useEditorStore.getState().updateNodeProps('btn-1', { label: 'Klick' })
+    expect(page().localizations!.de!.sourceHash).toBe(hash)
+    expect(page().localizations!.de!.tree!['btn-1'].label).toBe('Klick')
+  })
+
+  it('blocks a non-translatable prop and toasts, writing nothing', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('btn-1', { href: '/neu' })
+
+    expect(page().nodes['btn-1'].props.href).toBe('/x')
+    expect(page().localizations).toBeUndefined()
+    expect(toasts.some((t) => t.kind === 'warning')).toBe(true)
+  })
+
+  it('blocks a mixed patch (translatable + non-translatable) wholesale', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('btn-1', { label: 'Klick', href: '/neu' })
+
+    // Neither the primary props nor the override changed.
+    expect(page().nodes['btn-1'].props.label).toBe('Click')
+    expect(page().localizations).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Structural gating
+// ---------------------------------------------------------------------------
+
+describe('secondary-locale structural gating', () => {
+  it('blocks insertNode', () => {
+    loadDe()
+    const before = Object.keys(page().nodes).length
+    const id = useEditorStore.getState().insertNode('base.text', {}, 'root')
+    expect(id).toBe('')
+    expect(Object.keys(page().nodes).length).toBe(before)
+    expect(toasts.length).toBeGreaterThan(0)
+  })
+
+  it('blocks deleteNode', () => {
+    loadDe()
+    useEditorStore.getState().deleteNode('text-1')
+    expect(page().nodes['text-1']).toBeDefined()
+    expect(toasts.length).toBeGreaterThan(0)
+  })
+
+  it('blocks moveNode', () => {
+    loadDe()
+    useEditorStore.getState().moveNode('btn-1', 'root', 0)
+    expect(page().nodes.root.children).toEqual(['text-1', 'btn-1'])
+  })
+
+  it('blocks duplicateNode', () => {
+    loadDe()
+    const before = Object.keys(page().nodes).length
+    const newId = useEditorStore.getState().duplicateNode('text-1')
+    expect(newId).toBe('')
+    expect(Object.keys(page().nodes).length).toBe(before)
+  })
+
+  it('blocks wrapNode', () => {
+    loadDe()
+    const before = Object.keys(page().nodes).length
+    const wrapper = useEditorStore.getState().wrapNode('text-1', 'base.container')
+    expect(wrapper).toBe('')
+    expect(Object.keys(page().nodes).length).toBe(before)
+  })
+
+  it('blocks renameNode', () => {
+    loadDe()
+    useEditorStore.getState().renameNode('text-1', 'Renamed')
+    expect(page().nodes['text-1'].label).toBeUndefined()
+  })
+
+  it('blocks setBreakpointOverride', () => {
+    loadDe()
+    const bpId = useEditorStore.getState().site!.breakpoints[0].id
+    useEditorStore.getState().setBreakpointOverride('text-1', bpId, { fontSize: 20 })
+    expect(page().nodes['text-1'].breakpointOverrides[bpId]).toBeUndefined()
+  })
+
+  it('blocks toggleNodeLocked and toggleNodeHidden', () => {
+    loadDe()
+    useEditorStore.getState().toggleNodeLocked('text-1')
+    useEditorStore.getState().toggleNodeHidden('text-1')
+    expect(page().nodes['text-1'].locked).toBeFalsy()
+    expect(page().nodes['text-1'].hidden).toBeFalsy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Primary mode is unaffected (spot checks)
+// ---------------------------------------------------------------------------
+
+describe('primary mode (activeLocale null)', () => {
+  it('writes translatable props straight to node.props', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hi there' })
+    expect(page().nodes['text-1'].props.text).toBe('Hi there')
+    expect(page().localizations).toBeUndefined()
+  })
+
+  it('allows structural inserts', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    const id = useEditorStore.getState().insertNode('base.text', {}, 'root')
+    expect(id).not.toBe('')
+    expect(page().nodes[id]).toBeDefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Undo / redo of a redirected write
+// ---------------------------------------------------------------------------
+
+describe('undo/redo of a redirected write', () => {
+  it('restores the previous override value', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    // A write to a different node ends the first coalescing burst, so the next
+    // text-1 write is a distinct undo step rather than folding into the first.
+    useEditorStore.getState().updateNodeProps('btn-1', { label: 'Klick' })
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Guten Tag' })
+    expect(page().localizations!.de!.tree!['text-1'].text).toBe('Guten Tag')
+
+    useEditorStore.getState().undo()
+    expect(page().localizations!.de!.tree!['text-1'].text).toBe('Hallo')
+
+    useEditorStore.getState().redo()
+    expect(page().localizations!.de!.tree!['text-1'].text).toBe('Guten Tag')
+  })
+
+  it('undo of the first write removes the locale entry', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    expect(page().localizations?.de).toBeDefined()
+    useEditorStore.getState().undo()
+    expect(page().localizations?.de).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Locale actions
+// ---------------------------------------------------------------------------
+
+describe('resetNodeLocaleOverride', () => {
+  it('deletes the node override and prunes empty structures', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    expect(page().localizations?.de?.tree?.['text-1']).toBeDefined()
+
+    useEditorStore.getState().resetNodeLocaleOverride('text-1')
+    // Only that node was translated, so the whole localizations object prunes away.
+    expect(page().localizations).toBeUndefined()
+  })
+
+  it('keeps other node overrides when pruning one', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    useEditorStore.getState().updateNodeProps('btn-1', { label: 'Klick' })
+    useEditorStore.getState().resetNodeLocaleOverride('text-1')
+    expect(page().localizations?.de?.tree?.['text-1']).toBeUndefined()
+    expect(page().localizations?.de?.tree?.['btn-1']?.label).toBe('Klick')
+  })
+})
+
+describe('updateLocaleSlug', () => {
+  it('normalizes the slug into the override', () => {
+    loadDe()
+    useEditorStore.getState().updateLocaleSlug('page-1', 'Our Company')
+    expect(page().localizations?.de?.slug).toBe('our-company')
+  })
+
+  it('clears the override on empty input and prunes', () => {
+    loadDe()
+    useEditorStore.getState().updateLocaleSlug('page-1', 'startseite')
+    expect(page().localizations?.de?.slug).toBe('startseite')
+    useEditorStore.getState().updateLocaleSlug('page-1', '')
+    expect(page().localizations).toBeUndefined()
+  })
+})
+
+describe('updateLocaleSeo', () => {
+  it('sets title and description', () => {
+    loadDe()
+    useEditorStore.getState().updateLocaleSeo('page-1', { title: 'Titel', description: 'Beschreibung' })
+    expect(page().localizations?.de?.seo).toEqual({ title: 'Titel', description: 'Beschreibung' })
+  })
+
+  it('clears a key on empty string and prunes when fully empty', () => {
+    loadDe()
+    useEditorStore.getState().updateLocaleSeo('page-1', { title: 'Titel' })
+    useEditorStore.getState().updateLocaleSeo('page-1', { title: '' })
+    expect(page().localizations).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// VC-document switch resets the locale
+// ---------------------------------------------------------------------------
+
+describe('VC document switch', () => {
+  it('resets activeLocale to null with an info toast', () => {
+    loadDe()
+    useEditorStore.getState().setActiveDocument({ kind: 'visualComponent', vcId: 'vc-1' })
+    expect(useEditorStore.getState().activeLocale).toBeNull()
+    expect(toasts.some((t) => t.kind === 'info')).toBe(true)
+  })
+
+  it('VC tree mutations behave normally after the reset', () => {
+    loadDe()
+    useEditorStore.getState().setActiveDocument({ kind: 'visualComponent', vcId: 'vc-1' })
+    const vcRoot = useEditorStore.getState().site!.visualComponents[0].tree.rootNodeId
+    const id = useEditorStore.getState().insertNode('base.text', {}, vcRoot)
+    expect(id).not.toBe('')
+  })
+})

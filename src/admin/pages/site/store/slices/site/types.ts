@@ -250,6 +250,27 @@ export interface SiteSlice {
   setNodeDynamicBinding: (nodeId: string, propKey: string, binding: DynamicPropBinding) => void
   clearNodeDynamicBinding: (nodeId: string, propKey: string) => void
 
+  // ─── Locale overrides (secondary-locale editing) ─────────────────────────
+  /**
+   * Delete the active locale's override for one node
+   * (`localizations[locale].tree[nodeId]`), pruning the tree / locale /
+   * localizations objects when they become empty. No-op outside secondary-locale
+   * mode.
+   */
+  resetNodeLocaleOverride: (nodeId: string) => void
+  /**
+   * Set the active locale's translated slug for a page. The value is normalized
+   * with the same rule as page renames; an empty string clears the override
+   * (falling back to the primary slug). No-op outside secondary-locale mode.
+   */
+  updateLocaleSlug: (pageId: string, slug: string) => void
+  /**
+   * Patch the active locale's SEO override for a page. An empty string clears the
+   * corresponding key; clearing every key prunes the override. No-op outside
+   * secondary-locale mode.
+   */
+  updateLocaleSeo: (pageId: string, patch: { title?: string; description?: string }) => void
+
   // Breakpoint mutations
   addBreakpoint: (bp: Omit<Breakpoint, 'id'>) => Breakpoint
   updateBreakpoint: (id: string, patch: Partial<Omit<Breakpoint, 'id'>>) => void
@@ -432,6 +453,22 @@ export interface SiteSliceHelpers {
    */
   mutateActiveTreeAndSite: (
     fn: (tree: NodeTree<PageNode>, site: SiteDocument) => SiteMutationResult,
+  ) => boolean
+
+  /**
+   * Write node props through the locale-aware choke point.
+   *
+   * Primary mode → writes into `node.props` (identical to the old inline
+   * `updateNodeProps` recipe). Secondary-locale page mode → redirects
+   * translatable props into `page.localizations[locale].tree[nodeId]` and
+   * blocks patches touching non-translatable props. Returns `false` on no-op /
+   * block. This is the ONLY seam that knows about the locale overlay; the 11
+   * tree-mutation actions stay locale-naive.
+   */
+  mutateNodeProps: (
+    nodeId: string,
+    patch: Record<string, unknown>,
+    opts?: { coalesceKey?: string },
   ) => boolean
 
   /** Mutate the site — commits undo history only on real changes. */

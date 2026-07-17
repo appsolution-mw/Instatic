@@ -12,6 +12,7 @@ import { nanoid } from 'nanoid'
 import type { StoreApi } from 'zustand'
 import type { NodeTree, PageNode, StyleRule, SiteDocument } from '@core/page-tree'
 import { addPage, createNode, reconcileSiteExplorerInPlace, reindexNodeParents } from '@core/page-tree'
+import { activeSecondaryLocale, buildMutateNodeProps, toastStructureBlocked } from './localeGate'
 import type { VisualComponent } from '@core/visualComponents'
 import { syncAllVCRefSlotInstances, allTreeNodeMaps } from '../vcSlotReconcile'
 import { collectSlotOutletNames } from '@core/visualComponents'
@@ -360,8 +361,26 @@ export function buildSiteHelpers(
     fn: (tree: NodeTree<PageNode>) => SiteMutationResult,
     opts?: { coalesceKey?: string },
   ): boolean {
+    // Secondary-locale editing is text-only: every tree mutation routed through
+    // here is structural (insert / delete / move / wrap / rename / lock / hide /
+    // breakpoint override / inline style / binding), so block the whole class in
+    // one place. Prop writes take the `mutateNodeProps` path instead, which
+    // redirects translatable copy into the locale overlay.
+    if (activeSecondaryLocale(get()) !== null) {
+      toastStructureBlocked()
+      return false
+    }
     return runHistoricMutation((draft) => runActiveTreeRecipe(draft, fn), opts?.coalesceKey ?? null)
   }
+
+  // The locale-aware prop-write choke point (`updateNodeProps`). All locale
+  // routing lives in `localeGate`; helpers just wires the closures it needs.
+  const mutateNodeProps = buildMutateNodeProps({
+    get,
+    runHistoricMutation,
+    runActiveTreeRecipe,
+    resolveActiveTreeTarget,
+  })
 
   /** Mutate the site — auto-records undo history on real changes. */
   function mutateSite(
@@ -403,6 +422,13 @@ export function buildSiteHelpers(
   function mutateActiveTreeAndSite(
     fn: (tree: NodeTree<PageNode>, site: SiteDocument) => SiteMutationResult,
   ): boolean {
+    // Same structural block as `mutateActiveTree`: duplicate / import / layout
+    // detach all reshape the active page tree, which secondary-locale editing
+    // does not permit.
+    if (activeSecondaryLocale(get()) !== null) {
+      toastStructureBlocked()
+      return false
+    }
     return runHistoricMutation(
       (draft) => runActiveTreeRecipe(draft, (tree) => fn(tree, draft.site!)),
       null,
@@ -613,6 +639,7 @@ export function buildSiteHelpers(
     get,
     mutateActiveTree,
     mutateActiveTreeAndSite,
+    mutateNodeProps,
     mutateSite,
     mutateSiteWithExplorerReconcile,
     mutateSiteState,
