@@ -111,11 +111,26 @@ describe('validateSite — happy path', () => {
 
   it('accepts settings with all optional fields', () => {
     const p = validSite()
-    p.settings.language = 'fr'
     p.settings.metaTitle = 'My Site'
+    p.settings.siteUrl = 'https://example.com'
+    p.settings.localization = {
+      defaultLocale: 'fr',
+      locales: [{ code: 'fr', label: 'Français', published: true, fallback: 'primary' }],
+    }
     const result = validateSite(p)
-    expect(result.settings.language).toBe('fr')
     expect(result.settings.metaTitle).toBe('My Site')
+    expect(result.settings.siteUrl).toBe('https://example.com')
+    expect(result.settings.localization?.defaultLocale).toBe('fr')
+  })
+
+  it('folds the legacy language field into localization', () => {
+    const p = validSite()
+    // Legacy persisted snapshots carry a top-level `language` string that is
+    // no longer part of SiteSettings — the parser folds it into localization.
+    ;(p.settings as Record<string, unknown>).language = 'fr'
+    const result = validateSite(p)
+    expect(result.settings.localization?.defaultLocale).toBe('fr')
+    expect('language' in result.settings).toBe(false)
   })
 
   it('fills defaults for missing settings sub-fields', () => {

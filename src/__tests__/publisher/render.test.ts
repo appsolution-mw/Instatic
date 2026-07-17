@@ -953,24 +953,37 @@ describe('publishPage', () => {
   })
 
   // WCAG 2.1 AA SC 3.1.1 — lang attribute (Constraint #317 / UX review)
-  it('lang="en" by default when site.settings.language is unset', () => {
+  it('lang="en" by default when site.settings.localization is unset', () => {
     const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Hi' } } })
     const { html } = publishPage(page, site, registry)
     expect(html).toContain('<html lang="en">')
   })
 
-  it('lang attribute reflects site.settings.language when set', () => {
+  it('lang attribute reflects the default locale when localization is set', () => {
     const proj = makeSite({
-      settings: { ...makeSite().settings, language: 'fr' },
+      settings: {
+        ...makeSite().settings,
+        localization: {
+          defaultLocale: 'fr',
+          locales: [{ code: 'fr', label: 'Français', published: true, fallback: 'primary' }],
+        },
+      },
     })
     const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Bonjour' } } })
     const { html } = publishPage(page, proj, registry)
     expect(html).toContain('<html lang="fr">')
   })
 
-  it('XSS: malicious language value is HTML-escaped in lang attribute', () => {
+  it('XSS: malicious default locale code is HTML-escaped in lang attribute', () => {
+    const evil = '"><script>alert(1)</script>'
     const proj = makeSite({
-      settings: { ...makeSite().settings, language: '"><script>alert(1)</script>' },
+      settings: {
+        ...makeSite().settings,
+        localization: {
+          defaultLocale: evil,
+          locales: [{ code: evil, label: evil, published: true, fallback: 'primary' }],
+        },
+      },
     })
     const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Hi' } } })
     const { html } = publishPage(page, proj, registry)

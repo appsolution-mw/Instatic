@@ -206,7 +206,14 @@
   "settings": {
     "metaTitle": "My Round-Trip Site",
     "metaDescription": "Testing round-trips",
-    "language": "en",
+    "siteUrl": "https://round-trip.example.com",
+    "localization": {
+      "defaultLocale": "en",
+      "locales": [
+        { "code": "en", "label": "English", "published": true, "fallback": "primary" },
+        { "code": "de", "label": "Deutsch", "pathPrefix": "de", "published": true, "fallback": "hide" }
+      ]
+    },
     "shortcuts": { "save": "ctrl+s" },
     "framework": {
       "colors": {
