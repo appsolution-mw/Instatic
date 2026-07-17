@@ -1200,24 +1200,36 @@ describe('SiteExplorerPanel', () => {
 })
 
 describe('SiteExplorerPanel — translation status badges', () => {
-  it('shows no badge in primary mode', () => {
+  it('shows no badge in primary mode and leaves the row accessible name plain', () => {
     loadLocalizedSite(null)
     render(<SiteExplorerPanel sectionGroup="site" />)
     expect(screen.queryByText('Untranslated')).toBeNull()
     expect(screen.queryByText('Outdated')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open page Fresh' })).toBeDefined()
   })
 
-  it("flags an untranslated page 'Untranslated' with a locale-named label", () => {
+  it("flags an untranslated page: visual chip + status in the row's accessible name", () => {
     loadLocalizedSite('de')
     render(<SiteExplorerPanel sectionGroup="site" />)
+    // Visual chip (aria-hidden — the accessible exposure is the button name).
     const badge = screen.getByText('Untranslated')
-    expect(badge.getAttribute('aria-label')).toBe('Not translated into Deutsch')
+    expect(badge.getAttribute('title')).toBe('Not translated into Deutsch')
+    expect(badge.getAttribute('aria-hidden')).toBe('true')
+    // The row Button's explicit aria-label prunes its subtree from the
+    // accessible name, so the status must be threaded into the label itself.
+    expect(
+      screen.getByRole('button', { name: 'Open page Fresh — not translated into Deutsch' }),
+    ).toBeDefined()
   })
 
-  it("flags a drifted translation 'Outdated'", () => {
+  it("flags a drifted translation: visual chip + status in the row's accessible name", () => {
     loadLocalizedSite('de')
     render(<SiteExplorerPanel sectionGroup="site" />)
     const badge = screen.getByText('Outdated')
-    expect(badge.getAttribute('aria-label')).toBe('Translation into Deutsch is outdated')
+    expect(badge.getAttribute('title')).toBe('Translation into Deutsch is outdated')
+    expect(badge.getAttribute('aria-hidden')).toBe('true')
+    expect(
+      screen.getByRole('button', { name: 'Open page Stale — translation into Deutsch is outdated' }),
+    ).toBeDefined()
   })
 })

@@ -313,6 +313,23 @@ export const selectNodeHasLocaleOverride = (s: EditorStore, nodeId: string): boo
 
 const _pageTranslationStatusCache = new WeakMap<Page, { locale: string; status: TranslationStatus }>()
 
+// Single-slot pages-by-id index. Every mounted explorer page row runs the
+// status selector per store set; an unmemoized `pages.find` there is
+// O(rows × pages) per sweep. Keyed on `site.pages` identity — Mutative
+// copy-on-write replaces the array exactly when any page changes, so the
+// first selector after a set rebuilds the index once and the rest of the
+// sweep hits it. Same single-slot rationale as `_activePageCache`.
+let _pagesByIdCache: { pages: readonly Page[]; byId: Map<string, Page> } | null = null
+
+function pageById(s: EditorStore, pageId: string): Page | undefined {
+  const pages = s.site?.pages
+  if (!pages) return undefined
+  if (!_pagesByIdCache || _pagesByIdCache.pages !== pages) {
+    _pagesByIdCache = { pages, byId: new Map(pages.map((p) => [p.id, p])) }
+  }
+  return _pagesByIdCache.byId.get(pageId)
+}
+
 /**
  * Translation status of `pageId` under the active SECONDARY locale, or `null`
  * when no badge should show: primary mode (no secondary locale active), the page
@@ -327,7 +344,7 @@ export const selectPageTranslationStatus = (
 ): TranslationStatus | null => {
   const locale = activeSecondaryLocale(s)
   if (locale === null) return null
-  const page = s.site?.pages.find((p) => p.id === pageId)
+  const page = pageById(s, pageId)
   if (!page || page.template) return null
   const cached = _pageTranslationStatusCache.get(page)
   if (cached && cached.locale === locale) return cached.status
@@ -336,15 +353,32 @@ export const selectPageTranslationStatus = (
   return status
 }
 
+// Single-slot memo for the active secondary locale's label — every explorer
+// page row subscribes to it, and `resolveSiteLocales(...).find` per row per
+// sweep is avoidable. Keyed on (settings identity, locale): Mutative replaces
+// `settings` when the locale list changes, and the locale code is the only
+// other input.
+let _localeLabelCache: { settings: object; locale: string; label: string } | null = null
+
 /**
  * Human label of the active secondary locale (e.g. `"Deutsch"`), or `null` in
- * primary mode. Feeds the explorer badge tooltip / aria-label
+ * primary mode. Feeds the explorer badge tooltip / accessible name
  * ("Not translated into Deutsch") so the status carries the locale it refers to.
  */
 export const selectActiveSecondaryLocaleLabel = (s: EditorStore): string | null => {
   const locale = activeSecondaryLocale(s)
   if (locale === null || !s.site) return null
-  return resolveSiteLocales(s.site.settings).find((l) => l.code === locale)?.label ?? locale
+  const settings = s.site.settings
+  if (
+    _localeLabelCache &&
+    _localeLabelCache.settings === settings &&
+    _localeLabelCache.locale === locale
+  ) {
+    return _localeLabelCache.label
+  }
+  const label = resolveSiteLocales(settings).find((l) => l.code === locale)?.label ?? locale
+  _localeLabelCache = { settings, locale, label }
+  return label
 }
 
 /**
