@@ -31,7 +31,7 @@ import type { SiteCssBundle } from '@core/publisher'
 import type { PublishedDataRow } from '@core/data/schemas'
 import { resolveTemplateChain } from '@core/templates'
 import { normalizeRouteBase } from '@core/templates/templateMatching'
-import { hasLocaleTranslation, resolveSiteLocales } from '@core/page-tree'
+import { hasLocaleTranslation, localizedRowSlug, resolveSiteLocales } from '@core/page-tree'
 import {
   getPublishedDataRowByRoute,
   listPublishedRowRoutes,
@@ -132,7 +132,7 @@ export async function bakePublishedDataRowArtefacts(
       // entry at all for this row is not routable there — skip baking an
       // artefact the router would never resolve to.
       if (!locale.isDefault && locale.fallback === 'hide' && !hasLocaleTranslation(row.localizations, locale.code)) continue
-      const slug = locale.isDefault ? row.slug : (row.localizations?.[locale.code]?.slug ?? row.slug)
+      const slug = localizedRowSlug(row.slug, row.localizations, locale.code, locale.isDefault)
       const urlPath = locale.basePath + publicRowPath(route.tableRouteBase, slug)
       try {
         const syntheticUrl = new URL(`http://localhost${urlPath}`)

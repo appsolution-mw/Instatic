@@ -51,6 +51,24 @@ describe('buildRowAlternates', () => {
     ])
   })
 
+  test('empty-string slug override falls back to the primary slug (matches the router), locale still listed', () => {
+    // `{ en: { slug: '' } }` counts as translated (`hasLocaleTranslation`),
+    // but the empty override must not produce `/en/posts/` — the router
+    // trim-checks and serves the primary slug, so alternates must too.
+    const alts = buildRowAlternates({
+      siteUrl: 'https://example.com',
+      locales: [...locales].slice(0, 2),
+      routeBase: '/posts',
+      slug: 'hello-world',
+      localizations: { en: { slug: '' } },
+    })
+    expect(alts).toEqual([
+      { hreflang: 'de', href: 'https://example.com/posts/hello-world' },
+      { hreflang: 'en', href: 'https://example.com/en/posts/hello-world' },
+      { hreflang: 'x-default', href: 'https://example.com/posts/hello-world' },
+    ])
+  })
+
   test('untranslated slug falls back to the primary slug', () => {
     const alts = buildRowAlternates({
       siteUrl: 'https://example.com',

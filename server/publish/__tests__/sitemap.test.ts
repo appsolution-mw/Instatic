@@ -46,6 +46,17 @@ describe('buildSitemapXml', () => {
     expect(xml).toContain('href="https://example.com/en/posts/hello-world-en"')
   })
 
+  test('empty-string row slug override falls back to the primary slug (matches the router)', () => {
+    const xml = buildSitemapXml({
+      siteUrl: 'https://example.com',
+      locales: [...locales].slice(0, 2),
+      pages: [],
+      rows: [{ routeBase: '/posts', slug: 'hello-world', localizations: { en: { slug: '' } } }],
+    })
+    expect(xml).toContain('<loc>https://example.com/en/posts/hello-world</loc>')
+    expect(xml).not.toContain('<loc>https://example.com/en/posts/</loc>')
+  })
+
   test('a page under a hide-rule locale with no translation is skipped for that locale only', () => {
     const xml = buildSitemapXml({
       siteUrl: 'https://example.com',

@@ -67,7 +67,7 @@ export { DEFAULT_SITE_SETTINGS } from './siteSettings'
 
 // Localization helpers
 export { resolveSiteLocales, getDefaultLocaleCode } from './siteSettings'
-export { localizePage, localizedPageSlug, localizedSeo, localizeCells, hasLocaleTranslation } from './localize'
+export { localizePage, localizedPageSlug, localizedRowSlug, localizedSeo, localizeCells, hasLocaleTranslation } from './localize'
 
 // Condition helpers
 export { conditionId, conditionLabel, makeConditionDef, parseConditions } from './condition'

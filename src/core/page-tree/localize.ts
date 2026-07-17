@@ -15,10 +15,30 @@ import type { RowLocalizations } from './localizations'
 
 type DataCells = Record<string, unknown>
 
+/**
+ * The effective URL slug for a data row (or any `localizations`-carrying
+ * record) under a locale: the locale's `slug` override when it is a
+ * non-blank string, else the primary slug. The default locale IS the
+ * primary content, so it always resolves to `primarySlug`.
+ *
+ * This is the SINGLE slug-resolution rule shared by the public router
+ * (`explicitLocaleSlug` applies the same trim-check), every publish-time
+ * bake path, and hreflang/sitemap URL building — a blank override must
+ * never make one surface advertise a URL another surface won't serve.
+ */
+export function localizedRowSlug(
+  primarySlug: string,
+  localizations: RowLocalizations | undefined,
+  localeCode: string,
+  isDefault: boolean,
+): string {
+  if (isDefault) return primarySlug
+  const slug = localizations?.[localeCode]?.slug
+  return slug && slug.trim() !== '' ? slug : primarySlug
+}
+
 export function localizedPageSlug(page: Page, localeCode: string, isDefault: boolean): string {
-  if (isDefault) return page.slug
-  const slug = page.localizations?.[localeCode]?.slug
-  return slug && slug.trim() !== '' ? slug : page.slug
+  return localizedRowSlug(page.slug, page.localizations, localeCode, isDefault)
 }
 
 /**

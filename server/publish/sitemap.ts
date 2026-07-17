@@ -17,11 +17,20 @@
  *     set (via `buildPageAlternates` / `buildRowAlternates`) whenever more
  *     than one locale is published; both builders already return `[]` on a
  *     single-locale site.
+ *   - `<loc>` URLs come from the same `pageAlternateHref` /
+ *     `rowAlternateHref` composers the alternate lists use — one source of
+ *     truth for URL composition, so `<loc>` and its alternates can never
+ *     disagree.
  */
 import type { Page, ResolvedLocale, RowLocalizations } from '@core/page-tree'
-import { hasLocaleTranslation, localizedPageSlug } from '@core/page-tree'
-import { buildPageAlternates, buildRowAlternates, type LocaleAlternate } from '@core/publisher'
-import { normalizeRouteBase } from '@core/templates/templateMatching'
+import { hasLocaleTranslation } from '@core/page-tree'
+import {
+  buildPageAlternates,
+  buildRowAlternates,
+  pageAlternateHref,
+  rowAlternateHref,
+  type LocaleAlternate,
+} from '@core/publisher'
 
 export interface SitemapRowInput {
   routeBase: string
@@ -45,21 +54,6 @@ function urlEntry(loc: string, alternates: LocaleAlternate[]): string {
   return `<url><loc>${escapeXml(loc)}</loc>${links}</url>`
 }
 
-/** A page's public URL under `locale` — `index` collapses to the locale root. */
-function pageLoc(siteUrl: string, locale: ResolvedLocale, page: Page): string {
-  const slug = localizedPageSlug(page, locale.code, locale.isDefault)
-  const root = `${siteUrl}${locale.basePath}/`
-  return slug === 'index' ? root : `${root}${slug}`
-}
-
-/** A data row's public URL under `locale` — `siteUrl + basePath + routeBase + '/' + slug`. */
-function rowLoc(siteUrl: string, locale: ResolvedLocale, row: SitemapRowInput): string {
-  const slug = locale.isDefault ? row.slug : (row.localizations?.[locale.code]?.slug ?? row.slug)
-  const normalizedBase = normalizeRouteBase(row.routeBase)
-  const path = `${normalizedBase === '/' ? '' : normalizedBase}/${slug}`
-  return `${siteUrl}${locale.basePath}${path}`
-}
-
 export function buildSitemapXml(input: {
   siteUrl: string
   locales: ResolvedLocale[]
@@ -78,7 +72,7 @@ export function buildSitemapXml(input: {
       if (!locale.isDefault && locale.fallback === 'hide' && !hasLocaleTranslation(page.localizations, locale.code)) {
         continue
       }
-      urls.push(urlEntry(pageLoc(siteUrl, locale, page), alternates))
+      urls.push(urlEntry(pageAlternateHref(siteUrl, locale, page), alternates))
     }
   }
 
@@ -94,7 +88,7 @@ export function buildSitemapXml(input: {
       if (!locale.isDefault && locale.fallback === 'hide' && !hasLocaleTranslation(row.localizations, locale.code)) {
         continue
       }
-      urls.push(urlEntry(rowLoc(siteUrl, locale, row), alternates))
+      urls.push(urlEntry(rowAlternateHref(siteUrl, locale, row.routeBase, row.slug, row.localizations), alternates))
     }
   }
 

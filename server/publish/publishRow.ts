@@ -17,7 +17,7 @@
 import type { DbClient } from '../db/client'
 import type { DataRow, DataRowVersion } from '@core/data/schemas'
 import { resolveTemplateChain } from '@core/templates'
-import { hasLocaleTranslation, resolveSiteLocales, type ResolvedLocale, type RowLocalizations } from '@core/page-tree'
+import { hasLocaleTranslation, localizedRowSlug, resolveSiteLocales, type ResolvedLocale, type RowLocalizations } from '@core/page-tree'
 import {
   getPublishedDataRowByRoute,
   getRowTableRouteBase,
@@ -82,18 +82,6 @@ async function publishDataRowLocked(
   return { row, version }
 }
 
-/** The effective URL slug for a row under `locale` — the locale's translated
- * override when one exists, else the given primary slug. The default locale
- * IS the primary content, so it always uses `primarySlug` directly. */
-function effectiveLocaleSlug(
-  localizations: RowLocalizations | undefined,
-  locale: ResolvedLocale,
-  primarySlug: string,
-): string {
-  if (locale.isDefault) return primarySlug
-  return localizations?.[locale.code]?.slug ?? primarySlug
-}
-
 /**
  * After a successful `persistDataRowPublish` transaction, write (or remove)
  * the disk artefact for the row's entry-template page — once per published
@@ -153,7 +141,7 @@ async function writeDataRowArtefact(
   const publishedLocales = resolveSiteLocales(siteSnapshot.site.settings).filter((l) => l.published)
 
   for (const locale of publishedLocales) {
-    const newSlug = effectiveLocaleSlug(publishedDataRow.localizations, locale, publishedRow.slug)
+    const newSlug = localizedRowSlug(publishedRow.slug, publishedDataRow.localizations, locale.code, locale.isDefault)
     const newPath = locale.basePath + publicDataPath(tableInfo.tableRouteBase, newSlug)
 
     // Secondary-locale stale-path cleanup, mirroring the primary-locale
@@ -163,7 +151,7 @@ async function writeDataRowArtefact(
     // rename inherited by an override-less locale, a changed locale slug
     // override, and a deleted override falling back to the primary slug.
     if (!locale.isDefault && previousRoute) {
-      const oldSlug = effectiveLocaleSlug(previousRoute.localizations, locale, previousRoute.slug)
+      const oldSlug = localizedRowSlug(previousRoute.slug, previousRoute.localizations, locale.code, locale.isDefault)
       if (previousRouteChanged({ ...previousRoute, slug: oldSlug }, newSlug)) {
         const oldPath = locale.basePath + publicDataPath(previousRoute.routeBase, oldSlug)
         await removeArtefactInPlace(uploadsDir, oldPath).catch((err) => {
@@ -240,7 +228,7 @@ export async function removeDataRowArtefact(
     : [IMPLICIT_DEFAULT_LOCALE]
 
   for (const locale of publishedLocales) {
-    const localeSlug = effectiveLocaleSlug(localizations ?? undefined, locale, slug)
+    const localeSlug = localizedRowSlug(slug, localizations ?? undefined, locale.code, locale.isDefault)
     await removeArtefactInPlace(uploadsDir, locale.basePath + publicDataPath(routeBase, localeSlug))
   }
 }

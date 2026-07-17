@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Page } from '../page'
-import { localizePage, localizedPageSlug, localizeCells } from '../localize'
+import { localizePage, localizedPageSlug, localizedRowSlug, localizeCells } from '../localize'
 import { parseRowLocalizations } from '../localizations'
 
 function makePage(): Page {
@@ -52,6 +52,30 @@ describe('localizedPageSlug', () => {
     expect(localizedPageSlug(page, 'en', false)).toBe('about')
     expect(localizedPageSlug(page, 'fr', false)).toBe('ueber-uns')
     expect(localizedPageSlug(page, 'de', true)).toBe('ueber-uns')
+  })
+
+  test('empty-string slug override falls back to the primary slug', () => {
+    const page = makePage()
+    page.localizations = { en: { slug: '' } }
+    expect(localizedPageSlug(page, 'en', false)).toBe('ueber-uns')
+  })
+})
+
+describe('localizedRowSlug', () => {
+  test('translated slug wins, primary slug is the fallback', () => {
+    const loc = { en: { slug: 'hello-en' } }
+    expect(localizedRowSlug('hallo', loc, 'en', false)).toBe('hello-en')
+    expect(localizedRowSlug('hallo', loc, 'fr', false)).toBe('hallo')
+    expect(localizedRowSlug('hallo', undefined, 'en', false)).toBe('hallo')
+  })
+
+  test('the default locale IS the primary content — its own override is ignored', () => {
+    expect(localizedRowSlug('hallo', { de: { slug: 'nope' } }, 'de', true)).toBe('hallo')
+  })
+
+  test('empty-string and whitespace-only overrides fall back to the primary slug (matches the router)', () => {
+    expect(localizedRowSlug('hallo', { en: { slug: '' } }, 'en', false)).toBe('hallo')
+    expect(localizedRowSlug('hallo', { en: { slug: '   ' } }, 'en', false)).toBe('hallo')
   })
 })
 

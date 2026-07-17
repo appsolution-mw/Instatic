@@ -7,7 +7,7 @@
  * `render.ts` embeds in `<head>`.
  */
 import type { Page, ResolvedLocale, RowLocalizations } from '@core/page-tree'
-import { hasLocaleTranslation, localizedPageSlug } from '@core/page-tree'
+import { hasLocaleTranslation, localizedPageSlug, localizedRowSlug } from '@core/page-tree'
 import { normalizeRouteBase } from '@core/templates/templateMatching'
 
 export interface LocaleAlternate {
@@ -16,11 +16,13 @@ export interface LocaleAlternate {
 }
 
 /**
- * `siteUrl` is the absolute origin with no trailing slash. `index` collapses
- * to the locale's root (`basePath + '/'`); any other slug is appended after
- * that root, e.g. `basePath + '/' + slug`.
+ * A page's absolute public URL under `locale` — the single source of truth
+ * for page URL composition, shared by the alternate list below and the
+ * sitemap builder (`server/publish/sitemap.ts`). `siteUrl` is the absolute
+ * origin with no trailing slash. `index` collapses to the locale's root
+ * (`basePath + '/'`); any other slug is appended after that root.
  */
-function buildAlternateHref(siteUrl: string, locale: ResolvedLocale, page: Page): string {
+export function pageAlternateHref(siteUrl: string, locale: ResolvedLocale, page: Page): string {
   const slug = localizedPageSlug(page, locale.code, locale.isDefault)
   const root = `${siteUrl}${locale.basePath}/`
   return slug === 'index' ? root : `${root}${slug}`
@@ -51,32 +53,25 @@ export function buildPageAlternates(input: {
     if (!locale.isDefault && locale.fallback === 'hide' && !page.localizations?.[locale.code]) {
       continue
     }
-    alternates.push({ hreflang: locale.code, href: buildAlternateHref(siteUrl, locale, page) })
+    alternates.push({ hreflang: locale.code, href: pageAlternateHref(siteUrl, locale, page) })
   }
 
   const defaultLocale = published.find((locale) => locale.isDefault) ?? published[0]
-  alternates.push({ hreflang: 'x-default', href: buildAlternateHref(siteUrl, defaultLocale, page) })
+  alternates.push({ hreflang: 'x-default', href: pageAlternateHref(siteUrl, defaultLocale, page) })
   return alternates
 }
 
 /**
- * The translated slug for a data row in `locale`, mirroring
- * `localizedPageSlug` — falls back to the primary `slug` when the locale is
- * default, or carries no `slug` override. Kept in lockstep with the row-bake
- * loop in `bakeDataRows.ts`, which resolves the same way.
+ * A data row's absolute public URL under `locale` — the row counterpart to
+ * `pageAlternateHref`, and equally the single source of truth (the sitemap
+ * builder consumes it too). Composition is `siteUrl + basePath +
+ * routeBase + '/' + slug`: the table's route base joins the locale prefix
+ * the same way `bakeDataRows.ts`'s `publicRowPath` does, which the
+ * page-rooted `pageAlternateHref` doesn't know how to express. The slug is
+ * resolved by the shared trim-checked `localizedRowSlug`, so a blank
+ * override can never advertise a URL the router won't serve.
  */
-function localizedRowSlug(slug: string, localizations: RowLocalizations | undefined, locale: ResolvedLocale): string {
-  if (locale.isDefault) return slug
-  return localizations?.[locale.code]?.slug ?? slug
-}
-
-/**
- * A row's public URL is `siteUrl + basePath + routeBase + '/' + slug` — the
- * table's route base composes with the locale prefix the same way
- * `bakeDataRows.ts`'s `publicRowPath` does, which `buildPageAlternates`'s
- * page-rooted `buildAlternateHref` doesn't know how to express.
- */
-function buildRowAlternateHref(
+export function rowAlternateHref(
   siteUrl: string,
   locale: ResolvedLocale,
   routeBase: string,
@@ -84,7 +79,8 @@ function buildRowAlternateHref(
   localizations: RowLocalizations | undefined,
 ): string {
   const normalizedBase = normalizeRouteBase(routeBase)
-  const path = `${normalizedBase === '/' ? '' : normalizedBase}/${localizedRowSlug(slug, localizations, locale)}`
+  const localizedSlug = localizedRowSlug(slug, localizations, locale.code, locale.isDefault)
+  const path = `${normalizedBase === '/' ? '' : normalizedBase}/${localizedSlug}`
   return `${siteUrl}${locale.basePath}${path}`
 }
 
@@ -113,14 +109,14 @@ export function buildRowAlternates(input: {
     }
     alternates.push({
       hreflang: locale.code,
-      href: buildRowAlternateHref(siteUrl, locale, routeBase, slug, localizations),
+      href: rowAlternateHref(siteUrl, locale, routeBase, slug, localizations),
     })
   }
 
   const defaultLocale = published.find((locale) => locale.isDefault) ?? published[0]
   alternates.push({
     hreflang: 'x-default',
-    href: buildRowAlternateHref(siteUrl, defaultLocale, routeBase, slug, localizations),
+    href: rowAlternateHref(siteUrl, defaultLocale, routeBase, slug, localizations),
   })
   return alternates
 }
