@@ -454,6 +454,8 @@ const PublishedDataRowSchema = Type.Object({
   publishedAt: Type.String(),
   /** ISO datetime string from DB */
   createdAt: Type.String(),
+  /** Per-locale translation overrides frozen at publish time. */
+  localizations: Type.Optional(RowLocalizationsSchema),
 })
 
 export type PublishedDataRow = Static<typeof PublishedDataRowSchema>

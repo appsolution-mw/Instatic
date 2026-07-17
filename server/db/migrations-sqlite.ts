@@ -1135,4 +1135,15 @@ export const sqliteMigrations: Migration[] = [
       insert into site_sync_state (id, seq) values (1, 0);
     `,
   },
+  {
+    // Localization override layer: sparse per-locale translations
+    // (slug/cells/tree/seo/sourceHash) keyed by locale code. Nullable —
+    // untranslated rows never pay for the column. Frozen into
+    // data_row_versions at publish so all locales publish atomically.
+    id: '021_row_localizations',
+    sql: `
+      alter table data_rows add column localizations_json text;
+      alter table data_row_versions add column localizations_json text;
+    `,
+  },
 ]

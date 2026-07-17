@@ -19,6 +19,7 @@ import { placeholder, type DbClient } from '../../../db/client'
 import type { DataRow, DataRowCells, DataRowStatus } from '@core/data/schemas'
 import { userRefAt, userRefColumns, userRefJoin, type UserJoinColumns } from '../shared'
 import { isoDate, isoDateOrNull } from '@core/utils/isoDate'
+import { parseRowLocalizations, type RowLocalizations } from '@core/page-tree'
 
 // Re-exported so the sibling rows/ query modules (filter, read) keep one
 // local entry point for the dialect-aware placeholder; the single definition
@@ -39,11 +40,15 @@ export interface InsertDataRowInput {
    * tables that have no slug field.
    */
   slug: string
+  /** Per-locale translation overrides — see @core/page-tree localizations. */
+  localizations?: RowLocalizations
 }
 
 export interface UpdateDataRowDraftInput {
   cells: DataRowCells
   slug: string
+  /** Per-locale translation overrides — see @core/page-tree localizations. */
+  localizations?: RowLocalizations
 }
 
 // ---------------------------------------------------------------------------
@@ -65,6 +70,7 @@ interface DataRowRow extends UserJoinColumns {
   published_at: string | Date | null
   scheduled_publish_at: string | Date | null
   deleted_at: string | Date | null
+  localizations_json: unknown
 }
 
 // ---------------------------------------------------------------------------
@@ -72,6 +78,7 @@ interface DataRowRow extends UserJoinColumns {
 // ---------------------------------------------------------------------------
 
 function mapRow(row: DataRowRow): DataRow {
+  const localizations = parseRowLocalizations(row.localizations_json)
   return {
     id: row.id,
     tableId: row.table_id,
@@ -91,6 +98,7 @@ function mapRow(row: DataRowRow): DataRow {
     publishedAt: isoDateOrNull(row.published_at),
     scheduledPublishAt: isoDateOrNull(row.scheduled_publish_at),
     deletedAt: isoDateOrNull(row.deleted_at),
+    ...(localizations ? { localizations } : {}),
   }
 }
 
@@ -126,7 +134,8 @@ const DATA_ROW_COLUMNS = `data_rows.id,
        data_rows.updated_at,
        data_rows.published_at,
        data_rows.scheduled_publish_at,
-       data_rows.deleted_at`
+       data_rows.deleted_at,
+       data_rows.localizations_json`
 
 /** The `from data_rows` clause with the four user-ref left joins. */
 const DATA_ROW_JOINS = `from data_rows

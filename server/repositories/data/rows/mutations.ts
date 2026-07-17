@@ -44,7 +44,8 @@ export async function createDataRow(
       author_user_id,
       created_by_user_id,
       updated_by_user_id,
-      plugin_actor_id
+      plugin_actor_id,
+      localizations_json
     )
     values (
       ${input.id ?? nanoid()},
@@ -55,7 +56,8 @@ export async function createDataRow(
       ${actorUserId},
       ${actorUserId},
       ${actorUserId},
-      ${pluginActorId}
+      ${pluginActorId},
+      ${input.localizations ?? null}
     )
     returning id
   `
@@ -80,6 +82,11 @@ export async function saveDataRowDraft(
  * roster reconcilers (PUT /pages, PUT /components) discard the row anyway —
  * re-reading every saved row through the user-ref joins doubled their query
  * count per save. Returns whether a (non-deleted) row matched.
+ *
+ * `input.localizations` distinguishes "omitted" from "explicitly provided":
+ * omitting it leaves the row's stored `localizations_json` untouched (most
+ * callers don't manage translations); passing it — including an empty
+ * object — overwrites the column.
  */
 export async function updateDataRowDraftCells(
   db: DbClient,
@@ -88,17 +95,30 @@ export async function updateDataRowDraftCells(
   actorUserId: string | null = null,
   pluginActorId: string | null = null,
 ): Promise<boolean> {
-  const { rows } = await db<{ id: string }>`
-    update data_rows
-    set cells_json = ${input.cells},
-        slug = ${input.slug},
-        updated_by_user_id = ${actorUserId},
-        plugin_actor_id = ${pluginActorId},
-        updated_at = current_timestamp
-    where id = ${rowId}
-      and deleted_at is null
-    returning id
-  `
+  const { rows } = input.localizations !== undefined
+    ? await db<{ id: string }>`
+        update data_rows
+        set cells_json = ${input.cells},
+            slug = ${input.slug},
+            localizations_json = ${input.localizations},
+            updated_by_user_id = ${actorUserId},
+            plugin_actor_id = ${pluginActorId},
+            updated_at = current_timestamp
+        where id = ${rowId}
+          and deleted_at is null
+        returning id
+      `
+    : await db<{ id: string }>`
+        update data_rows
+        set cells_json = ${input.cells},
+            slug = ${input.slug},
+            updated_by_user_id = ${actorUserId},
+            plugin_actor_id = ${pluginActorId},
+            updated_at = current_timestamp
+        where id = ${rowId}
+          and deleted_at is null
+        returning id
+      `
   return rows.length > 0
 }
 

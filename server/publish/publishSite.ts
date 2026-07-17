@@ -163,6 +163,7 @@ async function publishDraftSiteLocked(
       versionNumber,
       runtimeAssets: snapshot.runtimeAssets ?? null,
       runtimeFiles: runtimeBuild.files,
+      localizations: page.localizations ?? null,
     })
     for (const file of runtimeBuild.files) {
       runtimeAssetFiles.push({ publicPath: file.publicPath, bytes: file.bytes })

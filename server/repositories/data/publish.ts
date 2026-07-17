@@ -32,6 +32,7 @@ import { readFeaturedMediaCell } from '@core/data/cells'
 import { getDataRow } from './rows'
 import { nextDataRowVersionNumber } from './versions'
 import { isoDate } from '@core/utils/isoDate'
+import { parseRowLocalizations } from '@core/page-tree'
 
 // ---------------------------------------------------------------------------
 // Internal row shapes
@@ -57,6 +58,7 @@ interface PublishedDataRowQueryRow {
   published_by_role_name?: string | null
   published_at: string | Date
   created_at: string | Date
+  localizations_json: unknown
 }
 
 interface PreviousPublishedRouteRow {
@@ -152,14 +154,15 @@ export async function persistDataRowPublish(
 
     await tx`
       insert into data_row_versions
-        (id, row_id, version_number, cells_json, slug, published_by_user_id)
+        (id, row_id, version_number, cells_json, slug, published_by_user_id, localizations_json)
       values (
         ${versionId},
         ${row.id},
         ${versionNumber},
         ${row.cells},
         ${row.slug},
-        ${publisherUserId}
+        ${publisherUserId},
+        ${row.localizations ?? null}
       )
     `
 
@@ -370,7 +373,8 @@ export async function getPublishedDataRowByRoute(
            data_row_versions.published_by_user_id,
            ${userRefColumns('published_by')},
            data_row_versions.published_at,
-           data_row_versions.created_at
+           data_row_versions.created_at,
+           data_row_versions.localizations_json
     from data_rows
     join data_tables on data_tables.id = data_rows.table_id
     join data_row_versions on data_row_versions.id = data_rows.active_version_id
@@ -389,6 +393,7 @@ export async function getPublishedDataRowByRoute(
 
   const queryRow = rows[0]
   const cells = queryRow.cells_json
+  const localizations = parseRowLocalizations(queryRow.localizations_json)
 
   // Resolve featuredMediaPath in app code: read the cell value, then do a
   // second query only when a media id is present. This avoids any
@@ -427,6 +432,7 @@ export async function getPublishedDataRowByRoute(
     publishedByRoleName: queryRow.published_by_role_name ?? null,
     publishedAt: isoDate(queryRow.published_at),
     createdAt: isoDate(queryRow.created_at),
+    ...(localizations ? { localizations } : {}),
   }
 }
 
