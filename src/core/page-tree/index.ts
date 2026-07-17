@@ -74,6 +74,7 @@ export {
   canonicalTranslatableRowJson,
   translatableRowSourceHash,
   translationStatusFor,
+  translationStatusForRow,
 } from './translationStatus'
 export type { TranslationStatus, IsTranslatableProp, IsTranslatableField } from './translationStatus'
 

@@ -19,6 +19,7 @@
  * hash — only the translatable copy itself does.
  */
 import type { Page } from './page'
+import type { RowLocalizations } from './localizations'
 import { hasLocaleTranslation } from './localize'
 
 export type TranslationStatus = 'missing' | 'current' | 'outdated'
@@ -144,6 +145,25 @@ export function translationStatusFor(
   if (!hasLocaleTranslation(page.localizations, localeCode)) return 'missing'
   const storedHash = page.localizations?.[localeCode]?.sourceHash
   const liveHash = translatableSourceHash(page, isTranslatable)
+  return storedHash === liveHash ? 'current' : 'outdated'
+}
+
+/**
+ * Translation status of a data ROW for `localeCode` — the row-level twin of
+ * `translationStatusFor`, using the same `missing`/`current`/`outdated`
+ * semantics but hashing the row's translatable surface (text-like cells +
+ * slug) via `translatableRowSourceHash`.
+ */
+export function translationStatusForRow(
+  cells: Record<string, unknown>,
+  slug: string,
+  localizations: RowLocalizations | undefined,
+  localeCode: string,
+  isTranslatableField: IsTranslatableField,
+): TranslationStatus {
+  if (!hasLocaleTranslation(localizations, localeCode)) return 'missing'
+  const storedHash = localizations?.[localeCode]?.sourceHash
+  const liveHash = translatableRowSourceHash(cells, slug, isTranslatableField)
   return storedHash === liveHash ? 'current' : 'outdated'
 }
 

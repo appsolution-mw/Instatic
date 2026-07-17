@@ -7,6 +7,7 @@ import {
   canonicalTranslatableRowJson,
   translatableRowSourceHash,
   translationStatusFor,
+  translationStatusForRow,
 } from '../translationStatus'
 
 // Predicate mirroring what the admin builds from the module registry:
@@ -255,5 +256,38 @@ describe('translationStatusFor', () => {
     const page = makePage()
     page.localizations = { en: { tree: { h1: { text: 'Hola' } } } }
     expect(translationStatusFor(page, 'en', isTranslatable)).toBe('outdated')
+  })
+})
+
+describe('translationStatusForRow', () => {
+  const cells = { title: 'Hello', body: 'World', rating: 5 }
+  const slug = 'hello'
+  const isField = (fieldId: string): boolean => fieldId === 'title' || fieldId === 'body'
+
+  test('missing when the locale has no localization entry', () => {
+    expect(translationStatusForRow(cells, slug, undefined, 'de', isField)).toBe('missing')
+    expect(translationStatusForRow(cells, slug, {}, 'de', isField)).toBe('missing')
+  })
+
+  test('current when the stored sourceHash matches the live hash', () => {
+    const hash = translatableRowSourceHash(cells, slug, isField)
+    const localizations = { de: { cells: { title: 'Hallo' }, sourceHash: hash } }
+    expect(translationStatusForRow(cells, slug, localizations, 'de', isField)).toBe('current')
+  })
+
+  test('outdated when the entry exists but the hash is stale or absent', () => {
+    expect(
+      translationStatusForRow(cells, slug, { de: { cells: { title: 'Hallo' }, sourceHash: 'deadbeefdeadbeef' } }, 'de', isField),
+    ).toBe('outdated')
+    expect(
+      translationStatusForRow(cells, slug, { de: { cells: { title: 'Hallo' } } }, 'de', isField),
+    ).toBe('outdated')
+  })
+
+  test('a non-translatable-cell edit does NOT flip a current translation to outdated', () => {
+    const hash = translatableRowSourceHash(cells, slug, isField)
+    const localizations = { de: { cells: { title: 'Hallo' }, sourceHash: hash } }
+    // `rating` is not translatable, so editing it leaves the surface hash intact.
+    expect(translationStatusForRow({ ...cells, rating: 9 }, slug, localizations, 'de', isField)).toBe('current')
   })
 })

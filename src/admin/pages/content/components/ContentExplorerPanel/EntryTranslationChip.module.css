@@ -1,0 +1,28 @@
+.chip {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    height: 15px;
+    padding: 0 var(--space-4xs);
+    border-radius: var(--radius-sm);
+    font-size: var(--text-2xs);
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+/* Missing — achromatic per the two-layer color model: an untranslated entry is
+ * an absence of work, not an error, so it carries no hue. */
+.missing {
+    background: var(--bg-surface-2);
+    color: var(--text-muted);
+}
+
+/* Outdated — the warning STATE color: the translation exists but the primary
+ * copy drifted, so it needs re-checking. */
+.outdated {
+    background: var(--warning-10);
+    color: var(--warning-text);
+}

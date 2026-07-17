@@ -501,6 +501,11 @@ export function ContentPage() {
                 canEditEntry={(entry) => canEditContentEntry(permissionUser, entry)}
                 canMoveEntry={(entry) => canMoveRows && canEditContentEntry(permissionUser, entry)}
                 canPublishEntry={(entry) => canPublishContentEntry(permissionUser, entry)}
+                // Mirror the entry editor's locale selection so the list shows
+                // per-entry translation status for the same locale (null in
+                // primary mode → no chips).
+                secondaryLocaleCode={draft.isSecondaryLocale ? draft.activeLocale : null}
+                secondaryLocaleLabel={draft.locales.find((l) => l.code === draft.activeLocale)?.label ?? null}
                 getFeaturedMediaAssetForEntry={mediaPicker.getFeaturedMediaAssetForEntry}
                 onSelectCollection={workspace.selectCollection}
                 onSelectEntry={handleSelectEntry}
