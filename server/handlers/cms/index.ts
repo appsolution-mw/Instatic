@@ -48,6 +48,7 @@ import { handleMediaFolderRoutes } from './mediaFolders'
 import { handleMediaStorageAdminRoutes } from './mediaStorageAdmin'
 import { handlePluginsRoutes } from './plugins'
 import { handleDataRoutes } from './data'
+import { handleTranslateRoutes } from './translate'
 import { handleDashboardRoutes } from './dashboard'
 import { handleFontsRoutes } from './fonts'
 import { handlePublishRoutes } from './publish'
@@ -105,6 +106,9 @@ export async function handleCmsRequest(
     ?? (await handleMediaRoutes(req, db))
     ?? (await handlePluginsRoutes(req, db, options))
     ?? (await handleDataRoutes(req, db, options))
+    // AI translation — `/admin/api/cms/translate` is a distinct exact path,
+    // after data routes so no `/data/...` sub-route can shadow it.
+    ?? (await handleTranslateRoutes(req, db))
     // Dashboard stats — read-only aggregate counts used by the admin
     // dashboard widgets. Lives after data routes so future routes
     // under `/data/...` can never accidentally shadow it.

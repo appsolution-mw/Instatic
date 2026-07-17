@@ -31,7 +31,7 @@ export {
 export { SiteShellSchema } from './siteDocument'
 export {   parsePageTemplate } from './pageTemplate'
 export { LocaleConfigSchema, LocalizationSettingsSchema } from './siteSettings'
-export { LocaleContentOverrideSchema, RowLocalizationsSchema, parseRowLocalizations } from './localizations'
+export { LocaleContentOverrideSchema, RowLocalizationsSchema, parseRowLocalizations, mergeLocaleOverridePatch } from './localizations'
 
 // Types — derived from schemas. Schemas are the source of truth.
 export type { Breakpoint } from './breakpoint'

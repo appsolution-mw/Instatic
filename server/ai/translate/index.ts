@@ -11,3 +11,5 @@ export type {
   TranslateResult,
 } from './engine'
 export type { TranslateMode, SeoSource } from './inventory'
+export { applyTranslationPatch } from './serverApply'
+export type { ApplyTranslationPatchInput } from './serverApply'
