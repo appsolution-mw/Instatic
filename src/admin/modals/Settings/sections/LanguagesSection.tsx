@@ -53,14 +53,18 @@ export function LanguagesSection() {
     updateSiteSettings({ localization: next })
   }
 
-  /** Seed the implicit single-language default into an explicit config the first time locales are edited. */
+  /**
+   * Seed the implicit single-language default into an explicit config the
+   * first time locales are edited. An existing `localization` with an empty
+   * `locales` array (e.g. every locale row was removed) is just as implicit
+   * as no config at all, so it re-seeds too.
+   */
   function currentOrSeededBase(): LocalizationSettings {
-    return (
-      localization ?? {
-        defaultLocale: defaultCode,
-        locales: [{ code: defaultCode, label: defaultCode, published: true, fallback: 'primary' }],
-      }
-    )
+    if (localization && localization.locales.length > 0) return localization
+    return {
+      defaultLocale: defaultCode,
+      locales: [{ code: defaultCode, label: defaultCode, published: true, fallback: 'primary' }],
+    }
   }
 
   function handleAddLocale(code: string, label: string): string | null {
@@ -175,9 +179,13 @@ function LocaleRow({ locale, isDefault, onUpdate, onRemove }: LocaleRowProps) {
           </label>
           <Switch
             id={publishedId}
-            checked={locale.published}
+            checked={isDefault || locale.published}
+            disabled={isDefault}
             onCheckedChange={(value) => onUpdate({ published: value })}
           />
+          {isDefault && (
+            <p className={s.fieldHint}>Always published at the site root.</p>
+          )}
         </div>
 
         <div className={s.localeField}>
@@ -202,7 +210,8 @@ function LocaleRow({ locale, isDefault, onUpdate, onRemove }: LocaleRowProps) {
             id={pathId}
             type="text"
             defaultValue={locale.pathPrefix ?? ''}
-            placeholder={locale.code}
+            placeholder={isDefault ? '/' : locale.code}
+            disabled={isDefault}
             onBlur={(e) => onUpdate({ pathPrefix: e.target.value.trim() || undefined })}
             onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
           />
