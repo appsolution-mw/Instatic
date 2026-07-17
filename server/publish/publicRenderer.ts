@@ -1,7 +1,7 @@
 import '../../src/modules/base'
 import '@core/loops/sources'
 import { registry } from '@core/module-engine'
-import { publishPage } from '@core/publisher'
+import { publishPage, buildPageAlternates } from '@core/publisher'
 import { buildRouteFrame } from '@core/templates/contextFrames'
 import { buildPublishedSiteCssBundle } from './siteCssBundle'
 import { buildPublishedSiteModuleJsMap } from './moduleJsBundle'
@@ -10,8 +10,14 @@ import type { TemplateRenderDataContext } from '@core/templates/dynamicBindings'
 import { prefetchLoopData, publishedDataRowToLoopItem } from './loopPrefetch'
 import { prefetchMediaAssets } from './mediaPrefetch'
 import { getPublishVersion } from './publishState'
-import type { Page } from '@core/page-tree'
-import type { SiteCssBundle } from '@core/publisher'
+import {
+  localizeCells,
+  localizePage,
+  localizedSeo,
+  resolveSiteLocales,
+} from '@core/page-tree'
+import type { Page, ResolvedLocale, RowLocalizations, SiteDocument } from '@core/page-tree'
+import type { SiteCssBundle, LocaleAlternate } from '@core/publisher'
 import type { PublishedDataRow } from '@core/data/schemas'
 import type { DbClient } from '../db/client'
 import type { PublishedPageSnapshot } from '../repositories/publish'
@@ -75,6 +81,44 @@ interface RenderPublishedSnapshotContext {
    * a stale version and the hole endpoint would refuse to hydrate it.
    */
   publishVersion?: number
+  /**
+   * Resolved locale for this request (Task 4/5's `resolveRequestLocale`).
+   * Absent, or `locale.isDefault`, renders exactly as before localization
+   * shipped — `localizePage`/`localizeCells` both short-circuit to the
+   * original reference for the default locale, and `buildLocaleMeta` below
+   * returns `undefined`, so `publishPage` never sees a `localeMeta` option.
+   * That's the default-locale byte-identical invariant.
+   */
+  locale?: ResolvedLocale
+}
+
+/**
+ * Locale render context for `publishPage` — `<html lang>`, per-locale SEO
+ * override, and hreflang alternates. `undefined` for the default locale (the
+ * byte-identical invariant) or when no locale is in play at all.
+ *
+ * `alternatesPage` is the `Page` whose `.slug` / `.localizations` seed
+ * `buildPageAlternates` — the actual page for page-kind renders, `undefined`
+ * for data-row renders. A `PublishedDataRow`'s public URL includes the
+ * table's route base (`tableRouteBase + '/' + slug`), which
+ * `buildPageAlternates` doesn't know how to compose, so row-rendered entries
+ * get `lang` + per-locale SEO but no hreflang alternates yet.
+ */
+function buildLocaleMeta(
+  site: SiteDocument,
+  locale: ResolvedLocale | undefined,
+  localizations: RowLocalizations | undefined,
+  alternatesPage: Page | undefined,
+): { lang: string; seo?: { title?: string; description?: string }; alternates: LocaleAlternate[] } | undefined {
+  if (!locale || locale.isDefault) return undefined
+  const alternates = site.settings.siteUrl && alternatesPage
+    ? buildPageAlternates({
+        siteUrl: site.settings.siteUrl.replace(/\/+$/, ''),
+        locales: resolveSiteLocales(site.settings),
+        page: alternatesPage,
+      })
+    : []
+  return { lang: locale.code, seo: localizedSeo(localizations, locale.code), alternates }
 }
 
 /**
@@ -90,6 +134,7 @@ async function renderMergedTemplate(
   snapshot: PublishedPageSnapshot,
   templateContext: TemplateRenderDataContext | undefined,
   ctx: RenderPublishedSnapshotContext,
+  localeMeta: ReturnType<typeof buildLocaleMeta>,
 ): Promise<{ html: string; jsModuleIds: string[]; publishVersion: number; cssBundle: SiteCssBundle }> {
   const publishVersion = ctx.publishVersion ?? getPublishVersion()
   const moduleJsMap = buildPublishedSiteModuleJsMap(snapshot.site, registry)
@@ -109,6 +154,7 @@ async function renderMergedTemplate(
     mediaAssets,
     loopEndpointBaseUrl: LOOP_ENDPOINT_BASE_URL,
     publishVersion,
+    localeMeta,
   })
   // Per-page injection set = candidates from the render (emitted ∪ hole
   // subtrees) ∩ the site module-JS map — over-inclusive candidates from
@@ -121,8 +167,20 @@ export async function renderPublishedSnapshot(
   snapshot: PublishedPageSnapshot,
   ctx: RenderPublishedSnapshotContext,
 ): Promise<RendererOutput> {
-  const page = snapshot.site.pages.find((candidate) => candidate.id === snapshot.pageRowId)
-  if (!page) throw new Error(`Published page "${snapshot.pageRowId}" not found in snapshot`)
+  const primaryPage = snapshot.site.pages.find((candidate) => candidate.id === snapshot.pageRowId)
+  if (!primaryPage) throw new Error(`Published page "${snapshot.pageRowId}" not found in snapshot`)
+
+  // Locale meta is derived from the UNTRANSLATED primary page — its
+  // `.localizations` map carries every locale's overrides, which is what
+  // `buildPageAlternates` needs to build every locale's href, not just the
+  // one being rendered.
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, primaryPage.localizations, primaryPage)
+  // `localizePage` applies node-prop overrides keyed by the PRIMARY page's
+  // node ids — it must run before `composeTemplateChain`, which rekeys
+  // (prefixes) every node id when the page is spliced into a layout outlet.
+  // Short-circuits to the same reference for the default locale (or no
+  // locale at all), which is the byte-identical invariant.
+  const page = ctx.locale ? localizePage(primaryPage, ctx.locale.code, ctx.locale.isDefault) : primaryPage
 
   // Wrap the page in any matching layout templates (everywhere → …), producing
   // one merged tree so the existing publish pipeline runs in a single pass.
@@ -137,7 +195,7 @@ export async function renderPublishedSnapshot(
     ? { entryStack: [], route: buildRouteFrame(ctx.url.toString()) }
     : undefined
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx)
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
   return { ...rendered, pageId: snapshot.pageRowId, slug: page.slug, siteId: snapshot.site.id }
 }
 
@@ -152,8 +210,11 @@ export async function renderPublishedNotFound(
   snapshot: PublishedPageSnapshot,
   ctx: RenderPublishedSnapshotContext,
 ): Promise<RendererOutput | null> {
-  const page = resolveNotFoundTemplate(snapshot.site)
-  if (!page) return null
+  const primaryPage = resolveNotFoundTemplate(snapshot.site)
+  if (!primaryPage) return null
+
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, primaryPage.localizations, primaryPage)
+  const page = ctx.locale ? localizePage(primaryPage, ctx.locale.code, ctx.locale.isDefault) : primaryPage
 
   const chain = resolveTemplateChain(snapshot.site, { kind: 'page' })
   const merged = composeTemplateChain(chain, { kind: 'page', page })
@@ -162,7 +223,7 @@ export async function renderPublishedNotFound(
     ? { entryStack: [], route: buildRouteFrame(ctx.url.toString()) }
     : undefined
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx)
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
   return { ...rendered, pageId: page.id, slug: page.slug, siteId: snapshot.site.id }
 }
 
@@ -177,15 +238,23 @@ export async function renderPublishedDataRowTemplate(
   if (chain.length === 0) return null // no entry template → 404 (unchanged behaviour)
   const merged = composeTemplateChain(chain, { kind: 'entry' })
 
+  // Row content is localized by cell, not by page-tree node — there is no
+  // `localizePage` equivalent here. `alternatesPage` is `undefined` (see
+  // `buildLocaleMeta`'s docstring): a row's public URL needs its table's
+  // route base, which `buildPageAlternates` doesn't compose, so row-rendered
+  // entries get `lang` + per-locale SEO but no hreflang alternates yet.
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, row.localizations, undefined)
+  const cells = ctx.locale ? localizeCells(row.cells, row.localizations, ctx.locale.code) : row.cells
+
   // Seed the entry stack with the published row + route frame from the request
   // URL. Loop interceptors push/pop iteration items on top of this stack;
   // nodes outside any loop resolve their `currentEntry` bindings against this
   // seed. page/site/viewer frames are filled by `publishPage` from the document.
   const templateContext: TemplateRenderDataContext = {
-    entryStack: [publishedDataRowToLoopItem(row)],
+    entryStack: [publishedDataRowToLoopItem({ ...row, cells })],
     ...(ctx.url ? { route: buildRouteFrame(ctx.url.toString()) } : {}),
   }
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx)
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
   return { ...rendered, pageId: merged.id, slug: merged.slug, siteId: snapshot.site.id }
 }

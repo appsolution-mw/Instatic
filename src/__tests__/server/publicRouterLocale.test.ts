@@ -16,9 +16,14 @@
  *     `listPublishedDataRowsByRouteBase` (route-base scan, counted so the
  *     per-publish-version memoization is observable).
  *
- * NOTE: renderers are not locale-aware yet (Task 6) — a "translated" page or
- * row still renders its PRIMARY content here. These tests assert routing
- * (which URL serves which content, and which 404s), not translated output.
+ * Renderers are locale-aware as of Task 6: a translated page's tree/SEO
+ * overrides are now baked into the response (`localizePage` /
+ * `localizedSeo`), `<html lang>` reflects the resolved locale, and hreflang
+ * alternates are emitted when `settings.siteUrl` is set. The default-locale
+ * path stays byte-identical to the pre-localization renderer — the tests
+ * below cover both: primary-slug routing (unaffected) AND locale-aware
+ * render output (translated text, `<html lang>`, hreflang links) for the
+ * cases that carry it.
  */
 import { beforeEach, describe, expect, it } from 'bun:test'
 import type { DbClient, DbResult } from '../../../server/db'
@@ -66,7 +71,7 @@ interface FixtureRow {
  *
  * `enFallback` governs the untranslated page/row policy for `en`.
  */
-function makeLocaleSnapshot(enFallback: 'primary' | 'hide'): PublishedPageSnapshot {
+function makeLocaleSnapshot(enFallback: 'primary' | 'hide', siteUrl?: string): PublishedPageSnapshot {
   const pageAbout = textPage({
     id: 'page_about',
     slug: 'ueber-uns',
@@ -90,6 +95,7 @@ function makeLocaleSnapshot(enFallback: 'primary' | 'hide'): PublishedPageSnapsh
   const settings: SiteSettings = {
     metaTitle: 'Test Site',
     shortcuts: {},
+    ...(siteUrl ? { siteUrl } : {}),
     localization: {
       defaultLocale: 'de',
       locales: [
@@ -248,7 +254,9 @@ describe('locale-aware public route resolution — pages', () => {
     const { db } = makeLocaleDb(makeLocaleSnapshot('primary'))
     const res = await renderPublicResolution(db, new URL('http://localhost/en/blog'))
     expect(res?.status).toBe(200)
-    expect(await res!.text()).toContain('Blog content')
+    // Task 6: the tree override is baked into the response — translated text
+    // renders, not the primary "Blog content".
+    expect(await res!.text()).toContain('Blog EN content')
   })
 
   it('serves a content-only translation at its primary slug even under fallback "hide"', async () => {
@@ -257,7 +265,30 @@ describe('locale-aware public route resolution — pages', () => {
     const { db } = makeLocaleDb(makeLocaleSnapshot('hide'))
     const res = await renderPublicResolution(db, new URL('http://localhost/en/blog'))
     expect(res?.status).toBe(200)
-    expect(await res!.text()).toContain('Blog content')
+    expect(await res!.text()).toContain('Blog EN content')
+  })
+
+  it('<html lang> reflects the resolved secondary locale', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'))
+    const res = await renderPublicResolution(db, new URL('http://localhost/en/about'))
+    expect(await res!.text()).toContain('<html lang="en">')
+  })
+
+  it('<html lang> and hreflang stay byte-identical to the pre-localization renderer for the default locale', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary', 'https://example.com'))
+    const res = await renderPublicResolution(db, new URL('http://localhost/ueber-uns'))
+    const html = await res!.text()
+    expect(html).toContain('<html lang="de">')
+    expect(html).not.toContain('rel="alternate"')
+  })
+
+  it('emits hreflang alternates (including x-default) when siteUrl is set and 2+ locales are published', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary', 'https://example.com'))
+    const res = await renderPublicResolution(db, new URL('http://localhost/en/about'))
+    const html = await res!.text()
+    expect(html).toContain('<link rel="alternate" hreflang="de" href="https://example.com/ueber-uns">')
+    expect(html).toContain('<link rel="alternate" hreflang="en" href="https://example.com/en/about">')
+    expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/ueber-uns">')
   })
 
   it('untranslated page: fallback "primary" serves the primary content at the locale URL', async () => {

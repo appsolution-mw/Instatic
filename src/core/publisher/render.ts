@@ -42,6 +42,7 @@ import { hasPublishedRuntimeScripts, scriptTagsForRuntimeAssets } from '@core/si
 import { renderNode } from './renderNode'
 import { findDynamicNodeIds } from './dynamicDetection'
 import { collectHoleSubtreeModuleIds } from './holeSubtreeModules'
+import type { LocaleAlternate } from './hreflang'
 import type {
   RenderConfig,
   RenderAccumulators,
@@ -147,6 +148,20 @@ interface PublishPageOptions {
    * HTML representation the agent targets nodes through.
    */
   annotateNodeIds?: boolean
+  /**
+   * Locale render context for a secondary-locale render. Absent (or a
+   * default-locale render) leaves `<html lang>`, meta title/description, and
+   * hreflang alternates untouched — the default-locale invariant that keeps
+   * that output byte-identical to a pre-localization publish.
+   */
+  localeMeta?: {
+    /** BCP-47 tag stamped into `<html lang="…">`. */
+    lang: string
+    /** Per-locale SEO override for this page — absent means fall back to site/page defaults. */
+    seo?: { title?: string; description?: string }
+    /** `<link rel="alternate" hreflang="…">` entries, including `x-default`. */
+    alternates: LocaleAlternate[]
+  }
 }
 
 /**
@@ -311,22 +326,33 @@ interface DocumentMetaTags {
   metaDesc: string
   favicon: string
   langAttr: string
+  alternateLinks: string
 }
 
-function buildDocumentMetaTags(site: SiteDocument, page: Page): DocumentMetaTags {
+function buildDocumentMetaTags(
+  site: SiteDocument,
+  page: Page,
+  localeMeta: PublishPageOptions['localeMeta'],
+): DocumentMetaTags {
   const { settings } = site
-  const metaDesc = settings.metaDescription
-    ? `\n  <meta name="description" content="${escapeHtml(settings.metaDescription)}">`
+  const title = localeMeta?.seo?.title ?? settings.metaTitle ?? page.title ?? site.name
+  const description = localeMeta?.seo?.description ?? settings.metaDescription
+  const metaDesc = description
+    ? `\n  <meta name="description" content="${escapeHtml(description)}">`
     : ''
   const favicon =
     settings.faviconUrl && isSafeUrl(settings.faviconUrl)
       ? `\n  <link rel="icon" href="${escapeHtml(settings.faviconUrl)}">`
       : ''
+  const alternateLinks = (localeMeta?.alternates ?? [])
+    .map((a) => `\n  <link rel="alternate" hreflang="${escapeHtml(a.hreflang)}" href="${escapeHtml(a.href)}">`)
+    .join('')
   return {
-    pageTitle: escapeHtml(settings.metaTitle ?? page.title ?? site.name),
+    pageTitle: escapeHtml(title),
     metaDesc,
     favicon,
-    langAttr: escapeHtml(getDefaultLocaleCode(settings)),
+    alternateLinks,
+    langAttr: escapeHtml(localeMeta?.lang ?? getDefaultLocaleCode(settings)),
   }
 }
 
@@ -439,6 +465,7 @@ interface AssembledDocumentParts {
   csp: string
   pageTitle: string
   metaDesc: string
+  alternateLinks: string
   favicon: string
   styleHeadHtml: string
   importmapTag: string
@@ -458,7 +485,7 @@ function assembleHtmlDocument(parts: AssembledDocumentParts): string {
     `<head>\n` +
     `  <meta charset="UTF-8">\n` +
     `  <meta name="viewport" content="width=device-width, initial-scale=1.0">${parts.csp}\n` +
-    `  <title>${parts.pageTitle}</title>${parts.metaDesc}${parts.favicon}\n` +
+    `  <title>${parts.pageTitle}</title>${parts.metaDesc}${parts.alternateLinks}${parts.favicon}\n` +
     parts.styleHeadHtml +
     lineOrEmpty(parts.importmapTag) +
     lineOrEmpty(parts.headRuntimeScripts) +
@@ -555,7 +582,7 @@ export function publishPage(
     acc.cssMap,
   )
 
-  const meta = buildDocumentMetaTags(site, page)
+  const meta = buildDocumentMetaTags(site, page, options.localeMeta)
   const runtime = buildRuntimeAssetsBlock(options, acc)
   const csp = buildContentSecurityPolicy(runtime.anyScriptTag, runtime.importmap, acc.cspSources)
 
@@ -564,6 +591,7 @@ export function publishPage(
     csp,
     pageTitle: meta.pageTitle,
     metaDesc: meta.metaDesc,
+    alternateLinks: meta.alternateLinks,
     favicon: meta.favicon,
     styleHeadHtml,
     importmapTag: runtime.importmapTag,

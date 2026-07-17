@@ -8,6 +8,9 @@
 export { publishPage } from './render'
 export type { PublishedRuntimePackageImportmap } from './render'
 
+export { buildPageAlternates } from './hreflang'
+export type { LocaleAlternate } from './hreflang'
+
 export { renderNode, resolveSpecialRenderer, getSpecialRendererModuleIds } from './renderNode'
 
 export { collectHoleSubtreeModuleIds } from './holeSubtreeModules'

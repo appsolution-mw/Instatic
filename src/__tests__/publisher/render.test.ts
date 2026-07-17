@@ -1022,6 +1022,81 @@ describe('publishPage', () => {
     expect(html).not.toContain('zustand')
   })
 
+  // Task 6 — locale render context (lang / SEO / hreflang)
+  describe('localeMeta — per-locale render context', () => {
+    it('lang attribute reflects localeMeta.lang, overriding the default locale', () => {
+      const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Hi' } } })
+      const { html } = publishPage(page, site, registry, {
+        localeMeta: { lang: 'en', alternates: [] },
+      })
+      expect(html).toContain('<html lang="en">')
+    })
+
+    it('localeMeta.seo.title/description override the page title and meta description', () => {
+      const proj = makeSite({
+        settings: { ...makeSite().settings, metaTitle: 'Default Title', metaDescription: 'Default desc' },
+      })
+      const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Hi' } } })
+      const { html } = publishPage(page, proj, registry, {
+        localeMeta: {
+          lang: 'en',
+          seo: { title: 'English Title', description: 'English description' },
+          alternates: [],
+        },
+      })
+      expect(html).toContain('<title>English Title</title>')
+      expect(html).toContain('<meta name="description" content="English description">')
+      expect(html).not.toContain('Default Title')
+      expect(html).not.toContain('Default desc')
+    })
+
+    it('falls back to site metaDescription when localeMeta.seo has no description', () => {
+      const proj = makeSite({
+        settings: { ...makeSite().settings, metaDescription: 'Default desc' },
+      })
+      const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Hi' } } })
+      const { html } = publishPage(page, proj, registry, {
+        localeMeta: { lang: 'en', alternates: [] },
+      })
+      expect(html).toContain('<meta name="description" content="Default desc">')
+    })
+
+    it('emits <link rel="alternate" hreflang> tags for localeMeta.alternates', () => {
+      const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Hi' } } })
+      const { html } = publishPage(page, site, registry, {
+        localeMeta: {
+          lang: 'en',
+          alternates: [
+            { hreflang: 'de', href: 'https://example.com/ueber-uns' },
+            { hreflang: 'en', href: 'https://example.com/en/about' },
+            { hreflang: 'x-default', href: 'https://example.com/ueber-uns' },
+          ],
+        },
+      })
+      expect(html).toContain('<link rel="alternate" hreflang="de" href="https://example.com/ueber-uns">')
+      expect(html).toContain('<link rel="alternate" hreflang="en" href="https://example.com/en/about">')
+      expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/ueber-uns">')
+    })
+
+    it('emits no hreflang links when localeMeta is absent (default-locale invariant)', () => {
+      const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Hi' } } })
+      const { html } = publishPage(page, site, registry)
+      expect(html).not.toContain('rel="alternate"')
+    })
+
+    it('XSS: escapes hreflang and href in alternate links', () => {
+      const page = makePage({ root: { moduleId: 'base.text', props: { text: 'Hi' } } })
+      const { html } = publishPage(page, site, registry, {
+        localeMeta: {
+          lang: 'en',
+          alternates: [{ hreflang: '"><script>alert(1)</script>', href: 'javascript:alert(1)' }],
+        },
+      })
+      expect(html).not.toContain('<script>')
+      expect(html).toContain('&lt;script&gt;')
+    })
+  })
+
   it('uses site metaTitle for <title> when set', () => {
     const proj = makeSite({
       settings: { ...makeSite().settings, metaTitle: 'My Site — Home' },

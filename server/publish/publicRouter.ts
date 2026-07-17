@@ -71,8 +71,13 @@
  *     B's cache key needs no locale-specific change: `url.pathname` already
  *     contains the locale prefix, so different locales can never collide.
  *   - The resolved `ResolvedLocale` is carried on the `page`/`row`
- *     resolution variants but not yet threaded into the renderers — that's
- *     Task 6.
+ *     resolution variants and threaded into the renderers (`renderPublicResolution`
+ *     passes `resolution.locale`; `renderNotFoundResponse` resolves its own
+ *     locale from the request path). `publicRenderer.ts` applies
+ *     `localizePage`/`localizeCells` and computes `<html lang>`, per-locale
+ *     SEO, and hreflang alternates from it (Task 6). Absent, or
+ *     `locale.isDefault`, output is byte-identical to the pre-localization
+ *     renderer.
  */
 
 import type { DbClient } from '../db/client'
@@ -510,11 +515,9 @@ export async function renderPublicResolution(
   const cached = await getOrRender(
     cacheKey,
     async () => {
-      // Task 6 consumes resolution.locale (lang attribute, SEO, hreflang) —
-      // the renderer context intentionally doesn't take a `locale` option yet.
       const rendered = resolution.kind === 'page'
-        ? await renderPublishedSnapshot(resolution.snapshot, { db, url })
-        : await renderPublishedDataRowTemplate(resolution.snapshot, resolution.row, { db, url })
+        ? await renderPublishedSnapshot(resolution.snapshot, { db, url, locale: resolution.locale })
+        : await renderPublishedDataRowTemplate(resolution.snapshot, resolution.row, { db, url, locale: resolution.locale })
       if (!rendered) return null
       const html = await applyPublishedHtmlPipeline(rendered, db)
       return { body: html, headers: { 'content-type': 'text/html; charset=utf-8' }, status: 200 }
@@ -561,8 +564,12 @@ export async function renderPublicResolution(
  *
  * Locale-prefixed 404 artefacts are baked starting in Task 7 — until then the
  * locale-prefixed read here always misses and falls through to the root
- * artefact / Layer B, which is unchanged. Layer B itself doesn't render
- * locale-specific 404 content yet (Task 6).
+ * artefact / Layer B. Layer B itself DOES render locale-specific 404 content
+ * (Task 6): once a snapshot is available (warm from Layer A's `peek`, or
+ * loaded fresh for Layer B), the request path resolves a locale exactly like
+ * `resolvePublicRoute` does, and the Layer B cache key is locale-prefixed
+ * (`<basePath>/404`) so a secondary locale's rendered 404 can never be served
+ * from — or evict — the default locale's cached entry.
  */
 export async function renderNotFoundResponse(
   db: DbClient,
@@ -572,39 +579,47 @@ export async function renderNotFoundResponse(
   const htmlHeaders = { 'content-type': 'text/html; charset=utf-8' }
 
   // ── Layer A: baked 404 artefact ───────────────────────────────────────────
-  if (uploadsDir) {
-    // DB-free: `peek` never loads. See the docstring above for why this is
-    // warm in practice.
-    const warmSnapshot = peekLatestSnapshotForVersion(getPublishVersion())
-    if (warmSnapshot) {
-      const locales = siteLocales(warmSnapshot.site.settings)
-      const { locale } = resolveRequestLocale(url.pathname, locales)
-      if (!locale.isDefault) {
-        const localizedHtml = await readArtefact(uploadsDir, `${locale.basePath}${NOT_FOUND_ARTEFACT_URL_PATH}`)
-        if (localizedHtml !== null) {
-          return new Response(localizedHtml, { status: 404, headers: htmlHeaders })
-        }
+  // DB-free: `peek` never loads. See the docstring above for why this is warm
+  // in practice. `warmSnapshot` carries forward into Layer B below so a warm
+  // memo never triggers a second DB round-trip there.
+  const warmSnapshot = uploadsDir ? peekLatestSnapshotForVersion(getPublishVersion()) : undefined
+  if (uploadsDir && warmSnapshot) {
+    const locales = siteLocales(warmSnapshot.site.settings)
+    const { locale } = resolveRequestLocale(url.pathname, locales)
+    if (!locale.isDefault) {
+      const localizedHtml = await readArtefact(uploadsDir, `${locale.basePath}${NOT_FOUND_ARTEFACT_URL_PATH}`)
+      if (localizedHtml !== null) {
+        return new Response(localizedHtml, { status: 404, headers: htmlHeaders })
       }
     }
+  }
+  if (uploadsDir) {
     const html = await readArtefact(uploadsDir, NOT_FOUND_ARTEFACT_URL_PATH)
     if (html !== null) {
       return new Response(html, { status: 404, headers: htmlHeaders })
     }
   }
 
-  // ── Layer B: live render through the LRU under the reserved /404 key ─────
-  const cacheKey = { urlPath: NOT_FOUND_ARTEFACT_URL_PATH, queryString: '' }
+  // ── Layer B: live render through the LRU under a locale-prefixed /404 key ─
+  // The snapshot must be resolved BEFORE the cache key/peek so the key is
+  // always locale-correct — reuse the warm memo from Layer A when we have
+  // one (keeping the common case DB-free up to this point); otherwise load
+  // it fresh. Computing the key from a request-path-only guess (ignoring the
+  // snapshot's locale settings) would risk stashing a secondary locale's
+  // render under the default locale's key (or vice versa) on a cold memo.
+  const snapshot = warmSnapshot ?? await getLatestSnapshotForVersion(db, getPublishVersion())
+  if (!snapshot || !resolveNotFoundTemplate(snapshot.site)) return null
+
+  const { locale } = resolveRequestLocale(url.pathname, siteLocales(snapshot.site.settings))
+  const cacheKey = { urlPath: `${locale.basePath}${NOT_FOUND_ARTEFACT_URL_PATH}`, queryString: '' }
   const warm = peek(cacheKey)
   if (warm) {
     return new Response(warm.body, { headers: warm.headers, status: 404 })
   }
 
-  const snapshot = await getLatestSnapshotForVersion(db, getPublishVersion())
-  if (!snapshot || !resolveNotFoundTemplate(snapshot.site)) return null
-
-  const syntheticUrl = new URL(NOT_FOUND_ARTEFACT_URL_PATH, url.origin)
+  const syntheticUrl = new URL(`${locale.basePath}${NOT_FOUND_ARTEFACT_URL_PATH}`, url.origin)
   const cached = await getOrRender(cacheKey, async () => {
-    const rendered = await renderPublishedNotFound(snapshot, { db, url: syntheticUrl })
+    const rendered = await renderPublishedNotFound(snapshot, { db, url: syntheticUrl, locale })
     if (!rendered) return null
     const html = await applyPublishedHtmlPipeline(rendered, db)
     return { body: html, headers: htmlHeaders, status: 200 }
