@@ -1,7 +1,7 @@
 import '../../src/modules/base'
 import '@core/loops/sources'
 import { registry } from '@core/module-engine'
-import { publishPage, buildPageAlternates, buildRowAlternates } from '@core/publisher'
+import { publishPage, buildPageAlternates, buildRowAlternates, buildLocaleNav } from '@core/publisher'
 import { buildRouteFrame } from '@core/templates/contextFrames'
 import { buildPublishedSiteCssBundle } from './siteCssBundle'
 import { buildPublishedSiteModuleJsMap } from './moduleJsBundle'
@@ -17,7 +17,7 @@ import {
   resolveSiteLocales,
 } from '@core/page-tree'
 import type { Page, ResolvedLocale, RowLocalizations, SiteDocument } from '@core/page-tree'
-import type { SiteCssBundle, LocaleAlternate } from '@core/publisher'
+import type { SiteCssBundle, LocaleAlternate, LocaleNavTarget } from '@core/publisher'
 import type { PublishedDataRow } from '@core/data/schemas'
 import type { DbClient } from '../db/client'
 import type { PublishedPageSnapshot } from '../repositories/publish'
@@ -165,6 +165,7 @@ async function renderMergedTemplate(
   templateContext: TemplateRenderDataContext | undefined,
   ctx: RenderPublishedSnapshotContext,
   localeMeta: ReturnType<typeof buildLocaleMeta>,
+  navTarget: LocaleNavTarget,
 ): Promise<{ html: string; jsModuleIds: string[]; publishVersion: number; cssBundle: SiteCssBundle }> {
   const publishVersion = ctx.publishVersion ?? getPublishVersion()
   const moduleJsMap = buildPublishedSiteModuleJsMap(snapshot.site, registry)
@@ -185,6 +186,15 @@ async function renderMergedTemplate(
     loopEndpointBaseUrl: LOOP_ENDPOINT_BASE_URL,
     publishVersion,
     localeMeta,
+    // `base.locale-switcher` nav — composed from the UNTRANSLATED target
+    // (primary page / published row), never from `merged`, whose slug is the
+    // localized and/or template slug (a default-locale link built from it
+    // would point at the translated slug and 404).
+    localeNav: buildLocaleNav({
+      settings: snapshot.site.settings,
+      localeCode: ctx.locale && !ctx.locale.isDefault ? ctx.locale.code : undefined,
+      target: navTarget,
+    }),
   })
   // Per-page injection set = candidates from the render (emitted ∪ hole
   // subtrees) ∩ the site module-JS map — over-inclusive candidates from
@@ -225,7 +235,10 @@ export async function renderPublishedSnapshot(
     ? { entryStack: [], route: buildRouteFrame(ctx.url.toString()) }
     : undefined
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta, {
+    kind: 'page',
+    page: primaryPage,
+  })
   return { ...rendered, pageId: snapshot.pageRowId, slug: page.slug, siteId: snapshot.site.id }
 }
 
@@ -253,7 +266,11 @@ export async function renderPublishedNotFound(
     ? { entryStack: [], route: buildRouteFrame(ctx.url.toString()) }
     : undefined
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
+  // A 404 render has no per-locale URL for "this content" — every locale
+  // links its root.
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta, {
+    kind: 'roots',
+  })
   return { ...rendered, pageId: page.id, slug: page.slug, siteId: snapshot.site.id }
 }
 
@@ -287,6 +304,11 @@ export async function renderPublishedDataRowTemplate(
     ...(ctx.url ? { route: buildRouteFrame(ctx.url.toString()) } : {}),
   }
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta, {
+    kind: 'row',
+    routeBase: row.tableRouteBase,
+    slug: row.slug,
+    localizations: row.localizations,
+  })
   return { ...rendered, pageId: merged.id, slug: merged.slug, siteId: snapshot.site.id }
 }

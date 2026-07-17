@@ -34,7 +34,6 @@ import { injectNodeClassIds, injectNodeId, injectNodeInlineStyles } from './clas
 import { renderVisualComponentRef } from './renderVisualComponentRef'
 import { renderLoop } from './renderLoop'
 import { resolveAutoSizes } from './sizesResolver'
-import { buildLocaleNav } from './localeNav'
 import { sanitizeRichtext } from '@core/sanitize'
 import type {
   RenderConfig,
@@ -120,12 +119,15 @@ function attachResolvedAutoSizes(
 }
 
 /**
- * Pre-resolve the visitor-facing language nav for `base.locale-switcher`. The
- * resolved shape lands on `props._resolvedLocaleNav`; the module's pure
- * render() turns it into a JS-free `<nav>` of per-locale links. Absent (single
- * published locale) means the module renders nothing. Injected AFTER
- * escapeProps — the module HTML-escapes each label/code and `safeUrl()`s each
- * href itself.
+ * Attach the pre-resolved visitor-facing language nav for
+ * `base.locale-switcher`. `config.localeNav` is built by the caller (the
+ * server's `publicRenderer` / the editor preview) via `buildLocaleNav` from
+ * the UNTRANSLATED primary page or row — NOT from `config.page`, whose slug
+ * is already localized on a secondary-locale render. The resolved shape lands
+ * on `props._resolvedLocaleNav`; the module's pure render() turns it into a
+ * JS-free `<nav>` of per-locale links. Absent means the module renders
+ * nothing. Injected AFTER escapeProps — the module HTML-escapes each
+ * label/code and `safeUrl()`s each href itself.
  */
 function attachResolvedLocaleNav(
   safeProps: Record<string, unknown>,
@@ -133,8 +135,7 @@ function attachResolvedLocaleNav(
   config: RenderConfig,
 ): void {
   if (def.id !== 'base.locale-switcher') return
-  const nav = buildLocaleNav(config)
-  if (nav) safeProps._resolvedLocaleNav = nav
+  if (config.localeNav) safeProps._resolvedLocaleNav = config.localeNav
 }
 
 /**

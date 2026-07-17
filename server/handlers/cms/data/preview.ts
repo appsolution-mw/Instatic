@@ -22,7 +22,7 @@ import type { DbClient } from '../../../db/client'
 import type { DataRow, DataRowCells, PublishedDataRow } from '@core/data/schemas'
 import { resolveTemplateChain, composeTemplateChain } from '@core/templates'
 import { buildRouteFrame } from '@core/templates/contextFrames'
-import { publishPage } from '@core/publisher'
+import { buildLocaleNav, publishPage } from '@core/publisher'
 import { buildSiteCssBundle } from '../../../publish/siteCssBundle'
 import { buildPublishedSiteModuleJsMap } from '../../../publish/moduleJsBundle'
 import { getPublishVersion } from '../../../publish/publishState'
@@ -122,6 +122,17 @@ export async function handleRowPreview(
     loopData,
     mediaAssets,
     loopEndpointBaseUrl: LOOP_ENDPOINT_BASE_URL,
+    // Language-switcher preview fidelity — same row-target composition as the
+    // live renderer (default locale; entry preview has no locale threading).
+    localeNav: buildLocaleNav({
+      settings: snapshot.site.settings,
+      target: {
+        kind: 'row',
+        routeBase: table.routeBase,
+        slug: draftPublishedRow.slug,
+        localizations: draftPublishedRow.localizations,
+      },
+    }),
   })
   const moduleJsMap = buildPublishedSiteModuleJsMap(snapshot.site, registry)
 

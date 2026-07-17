@@ -18,8 +18,9 @@
 
 import { useEffect, useRef } from 'react'
 import { useEditorStore, selectActivePage } from '@site/store/store'
-import { publishPage } from '@core/publisher'
+import { buildLocaleNav, publishPage } from '@core/publisher'
 import { registry } from '@core/module-engine'
+import { isTemplatePage } from '@core/templates'
 import { useTemplatePreviewContext } from '@site/hooks/useTemplatePreviewContext'
 import { EyeSolidIcon } from 'pixel-art-icons/icons/eye-solid'
 import { CloseIcon } from 'pixel-art-icons/icons/close'
@@ -61,6 +62,12 @@ export function PreviewOverlay() {
 
   const { html } = publishPage(activePage, site, registry, {
     templateContext: templatePreviewContext,
+    // Language-switcher preview fidelity: the store's active page is the
+    // PRIMARY document, so it is the correct nav target. Template pages have
+    // no fixed URL of their own — the switcher stays empty there.
+    localeNav: isTemplatePage(activePage)
+      ? undefined
+      : buildLocaleNav({ settings: site.settings, target: { kind: 'page', page: activePage } }),
   })
 
   return (

@@ -43,6 +43,7 @@ import { renderNode } from './renderNode'
 import { findDynamicNodeIds } from './dynamicDetection'
 import { collectHoleSubtreeModuleIds } from './holeSubtreeModules'
 import type { LocaleAlternate } from './hreflang'
+import type { ResolvedLocaleNav } from './localeNav'
 import type {
   RenderConfig,
   RenderAccumulators,
@@ -171,6 +172,14 @@ interface PublishPageOptions {
     /** `<link rel="alternate" hreflang="…">` entries, including `x-default`. */
     alternates: LocaleAlternate[]
   }
+  /**
+   * Pre-resolved language nav for `base.locale-switcher` nodes, built by the
+   * caller via `buildLocaleNav` from the UNTRANSLATED primary page / row (the
+   * `page` handed to `publishPage` is the localized and/or template-merged
+   * tree, whose slug must not drive URL composition). Absent → the switcher
+   * renders nothing.
+   */
+  localeNav?: ResolvedLocaleNav
 }
 
 /**
@@ -555,6 +564,7 @@ export function publishPage(
     // `renderNode` reads this for `<instatic-hole data-instatic-locale>`.
     localeCode:
       options.localeMeta && !options.localeMeta.isDefault ? options.localeMeta.lang : undefined,
+    localeNav: options.localeNav,
   }
 
   // Mutable outputs, owned here and threaded by reference through the whole
