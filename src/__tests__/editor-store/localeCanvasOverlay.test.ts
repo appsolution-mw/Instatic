@@ -18,6 +18,7 @@ import {
   selectActivePage,
   selectActiveCanvasPage,
   selectNodeLocaleUntranslated,
+  selectNodeHasLocaleOverride,
 } from '@site/store/store'
 import { DEFAULT_SITE_SETTINGS } from '@core/page-tree'
 import type { SiteDocument, SiteSettings } from '@core/page-tree'
@@ -187,6 +188,47 @@ describe('selectNodeLocaleUntranslated', () => {
   it('is false for an unknown node id', () => {
     loadDe()
     expect(selectNodeLocaleUntranslated(useEditorStore.getState(), 'nope')).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// selectNodeHasLocaleOverride — drives the "Reset translation override" item
+// ---------------------------------------------------------------------------
+
+describe('selectNodeHasLocaleOverride', () => {
+  it('is false in primary mode even when an override exists', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    useEditorStore.getState().setActiveLocale('en')
+    expect(selectNodeHasLocaleOverride(useEditorStore.getState(), 'text-1')).toBe(false)
+  })
+
+  it('is false for a node without an override in secondary mode', () => {
+    loadDe()
+    expect(selectNodeHasLocaleOverride(useEditorStore.getState(), 'text-1')).toBe(false)
+  })
+
+  it('is true once the node gains an override', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    expect(selectNodeHasLocaleOverride(useEditorStore.getState(), 'text-1')).toBe(true)
+    // A sibling that was never translated has no override.
+    expect(selectNodeHasLocaleOverride(useEditorStore.getState(), 'btn-1')).toBe(false)
+  })
+
+  it('reverts to false after resetNodeLocaleOverride prunes the entry', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    expect(selectNodeHasLocaleOverride(useEditorStore.getState(), 'text-1')).toBe(true)
+    useEditorStore.getState().resetNodeLocaleOverride('text-1')
+    expect(selectNodeHasLocaleOverride(useEditorStore.getState(), 'text-1')).toBe(false)
+    // The override is gone, so the node reads its primary copy again.
+    expect(page().localizations?.de?.tree?.['text-1']).toBeUndefined()
+  })
+
+  it('is false for an unknown node id', () => {
+    loadDe()
+    expect(selectNodeHasLocaleOverride(useEditorStore.getState(), 'nope')).toBe(false)
   })
 })
 

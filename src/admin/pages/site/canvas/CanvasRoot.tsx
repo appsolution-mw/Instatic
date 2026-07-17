@@ -39,6 +39,7 @@ import { useRuntimeScriptBuild } from './useRuntimeScriptBuild'
 import { CanvasNotch } from './CanvasNotch'
 import { CanvasModeToggle } from './CanvasModeToggle'
 import { CanvasContextSelector } from './CanvasContextSelector'
+import { LocaleSwitcher } from './LocaleSwitcher'
 import { CanvasSelectionContext, CanvasViewportActionsContext } from './CanvasContexts'
 // Class / user-stylesheet injectors are now mounted per breakpoint frame
 // (inside each iframe's document) by `IframeFrameSurface`. CanvasRoot no
@@ -492,6 +493,12 @@ export function CanvasRoot({ editable = true }: CanvasRootProps) {
           {!isLive && rightSidebarExpanded && (permissions.canEditStyle || permissions.canEditStructure) && (
             <CanvasContextSelector />
           )}
+
+          {/* Editing-language switcher — the content-axis twin of the context
+              selector, sitting just below it in the top-right chrome. Gated on
+              content-edit permission (translation is content authoring, not
+              style) and hidden by the component itself on single-locale sites. */}
+          {!isLive && permissions.canEditContent && <LocaleSwitcher />}
 
           {/*
           A buggy module render must not blank the toolbar / DOM panel /

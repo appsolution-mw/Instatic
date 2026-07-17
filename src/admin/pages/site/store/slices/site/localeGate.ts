@@ -131,6 +131,26 @@ export function isNodeLocaleUntranslated(
   return page!.localizations?.[locale]?.tree?.[nodeId] === undefined
 }
 
+/**
+ * True when a secondary locale is active on a page document AND the primary
+ * page carries a translation override entry for `nodeId`. Drives the
+ * "Reset translation override" affordance — visible only when there is
+ * actually an override to reset. Reads the PRIMARY page's `localizations`
+ * (never the overlaid canvas node), the same source `resetNodeLocaleOverride`
+ * writes to, so the menu item's visibility tracks real override state.
+ */
+export function hasNodeLocaleOverride(
+  state: Pick<EditorStore, 'site' | 'activeDocument' | 'activePageId' | 'activeLocale'>,
+  nodeId: string,
+): boolean {
+  const locale = activeSecondaryLocale(state)
+  if (locale === null) return false
+  const pageId = resolveActivePageId(state)
+  if (!pageId) return false
+  const page = state.site?.pages.find((p) => p.id === pageId)
+  return page?.localizations?.[locale]?.tree?.[nodeId] !== undefined
+}
+
 /** True when `patch` would change at least one field of `current`. */
 function recordPatchChanges(
   current: Record<string, unknown>,

@@ -4,7 +4,7 @@ import { subscribeWithSelector } from 'zustand/middleware'
 import type { Page } from '@core/page-tree'
 import { localizePage } from '@core/page-tree'
 import { flattenVCToVirtualPage } from '@core/visualComponents'
-import { activeSecondaryLocale, isNodeLocaleUntranslated } from './slices/site/localeGate'
+import { activeSecondaryLocale, isNodeLocaleUntranslated, hasNodeLocaleOverride } from './slices/site/localeGate'
 import type { EditorStore } from './types'
 import { createSiteSlice } from './slices/siteSlice'
 import { createSelectionSlice } from './slices/selectionSlice'
@@ -290,6 +290,14 @@ export const selectActiveCanvasPage = (s: EditorStore): Page | null => {
  */
 export const selectNodeLocaleUntranslated = (s: EditorStore, nodeId: string): boolean =>
   isNodeLocaleUntranslated(s, nodeId)
+
+/**
+ * Select whether `nodeId` has a translation override under the active secondary
+ * locale — gates the "Reset translation override" context-menu item so it
+ * appears only when there is something to reset. See `hasNodeLocaleOverride`.
+ */
+export const selectNodeHasLocaleOverride = (s: EditorStore, nodeId: string): boolean =>
+  hasNodeLocaleOverride(s, nodeId)
 
 /**
  * Select the currently selected PageNode.

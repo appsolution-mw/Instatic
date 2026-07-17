@@ -41,7 +41,7 @@ import {
   ContextMenuSeparator,
   ContextMenuSubmenu,
 } from '@ui/components/ContextMenu'
-import { useEditorStore, selectActiveCanvasPage } from '@site/store/store'
+import { useEditorStore, selectActiveCanvasPage, selectNodeHasLocaleOverride } from '@site/store/store'
 import { useShallow } from 'zustand/react/shallow'
 import { registry } from '@core/module-engine'
 import { useInsertModule } from '@site/hooks/useInsertModule'
@@ -64,6 +64,7 @@ import { CodeIcon } from 'pixel-art-icons/icons/code'
 import { BoxSolidIcon } from 'pixel-art-icons/icons/box-solid'
 import { LayoutSolidIcon } from 'pixel-art-icons/icons/layout-solid'
 import { EyeSolidIcon } from 'pixel-art-icons/icons/eye-solid'
+import { UndoIcon } from 'pixel-art-icons/icons/undo'
 import { isNarrowEditorChromeViewport } from '@site/layout/responsiveChrome'
 import styles from './LayerNodeContextMenu.module.css'
 
@@ -142,6 +143,16 @@ export function LayerNodeContextMenu({
   // CanvasRoot.onNodeContextMenu and TreeNode's onContextMenu).
   const isMulti = selectedNodeIds.length > 1 && nodeId !== null && selectedNodeIds.includes(nodeId)
   const targetIds = isMulti ? selectedNodeIds : nodeId ? [nodeId] : []
+
+  // Translation-reset affordance: offered only for a single node that carries a
+  // per-node override under the active secondary locale (the selector returns
+  // false in primary mode, so this is hidden entirely outside translation
+  // editing). `resetNodeLocaleOverride` prunes the override back to the primary
+  // copy in one undoable step.
+  const resetNodeLocaleOverride = useEditorStore((s) => s.resetNodeLocaleOverride)
+  const hasLocaleOverride = useEditorStore((s) =>
+    !isMulti && nodeId !== null ? selectNodeHasLocaleOverride(s, nodeId) : false,
+  )
 
   // slot-instance structural lock-down — Task 5
   //
@@ -345,6 +356,19 @@ export function LayerNodeContextMenu({
           <ContextMenuItem ref={firstItemRef} onClick={dispatchToggleHidden}>
             <span aria-hidden="true"><EyeSolidIcon size={13} /></span>
             {hideActionLabel}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+        </>
+      )}
+
+      {/* Reset translation override — single-node, secondary-locale only. Sits
+          above the structural actions because it is the one edit that IS valid
+          while a secondary locale is active. */}
+      {hasLocaleOverride && nodeId && (
+        <>
+          <ContextMenuItem onClick={() => { resetNodeLocaleOverride(nodeId); onClose() }}>
+            <span aria-hidden="true"><UndoIcon size={13} /></span>
+            Reset translation override
           </ContextMenuItem>
           <ContextMenuSeparator />
         </>
