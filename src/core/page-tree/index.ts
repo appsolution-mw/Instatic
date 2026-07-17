@@ -68,6 +68,12 @@ export { DEFAULT_SITE_SETTINGS } from './siteSettings'
 // Localization helpers
 export { resolveSiteLocales, getDefaultLocaleCode } from './siteSettings'
 export { localizePage, localizedPageSlug, localizedRowSlug, localizedSeo, localizeCells, hasLocaleTranslation } from './localize'
+export {
+  canonicalTranslatableJson,
+  translatableSourceHash,
+  translationStatusFor,
+} from './translationStatus'
+export type { TranslationStatus, IsTranslatableProp } from './translationStatus'
 
 // Condition helpers
 export { conditionId, conditionLabel, makeConditionDef, parseConditions } from './condition'
