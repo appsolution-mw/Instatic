@@ -1,0 +1,71 @@
+import { describe, expect, test } from 'bun:test'
+import type { Page } from '../page'
+import { localizePage, localizedPageSlug, localizeCells } from '../localize'
+import { parseRowLocalizations } from '../localizations'
+
+function makePage(): Page {
+  return {
+    id: 'p1', slug: 'ueber-uns', title: 'Über uns', rootNodeId: 'root',
+    nodes: {
+      root: { id: 'root', type: 'base.body', props: {}, children: ['h1'] },
+      h1: { id: 'h1', type: 'base.text', props: { text: 'Hallo', tag: 'h1' }, children: [] },
+    },
+    localizations: {
+      en: { slug: 'about', tree: { h1: { text: 'Hello' } }, seo: { title: 'About us' } },
+    },
+  } as Page
+}
+
+describe('localizePage', () => {
+  test('default locale returns the page unchanged (same reference)', () => {
+    const page = makePage()
+    expect(localizePage(page, 'de', true)).toBe(page)
+  })
+
+  test('secondary locale applies tree prop overrides and slug, keeps structure', () => {
+    const page = makePage()
+    const en = localizePage(page, 'en', false)
+    expect(en.nodes.h1.props.text).toBe('Hello')
+    expect(en.nodes.h1.props.tag).toBe('h1')            // untouched props survive
+    expect(en.slug).toBe('about')
+    expect(en.nodes.root.children).toEqual(['h1'])       // structure from primary
+    expect(page.nodes.h1.props.text).toBe('Hallo')       // source not mutated
+  })
+
+  test('locale without overrides falls back to primary values', () => {
+    const page = makePage()
+    const fr = localizePage(page, 'fr', false)
+    expect(fr.nodes.h1.props.text).toBe('Hallo')
+    expect(fr.slug).toBe('ueber-uns')
+  })
+
+  test('overrides for deleted nodes are ignored', () => {
+    const page = makePage()
+    page.localizations = { en: { tree: { ghost: { text: 'X' } } } }
+    expect(() => localizePage(page, 'en', false)).not.toThrow()
+  })
+})
+
+describe('localizedPageSlug', () => {
+  test('translated slug wins, primary slug is the fallback', () => {
+    const page = makePage()
+    expect(localizedPageSlug(page, 'en', false)).toBe('about')
+    expect(localizedPageSlug(page, 'fr', false)).toBe('ueber-uns')
+    expect(localizedPageSlug(page, 'de', true)).toBe('ueber-uns')
+  })
+})
+
+describe('localizeCells', () => {
+  test('field-granular override with fallback', () => {
+    const loc = parseRowLocalizations({ en: { cells: { title: 'Hello' } } })
+    const cells = localizeCells({ title: 'Hallo', body: 'Text' }, loc, 'en')
+    expect(cells).toEqual({ title: 'Hello', body: 'Text' })
+  })
+})
+
+describe('parseRowLocalizations', () => {
+  test('invalid payloads return undefined', () => {
+    expect(parseRowLocalizations('nope')).toBeUndefined()
+    expect(parseRowLocalizations({ en: { tree: 5 } })).toBeUndefined()
+  })
+})

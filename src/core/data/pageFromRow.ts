@@ -16,6 +16,8 @@
  *   row.authorUserId        → page.ownerUserId
  *   row.createdByUserId     → page.createdByUserId
  *   row.updatedByUserId     → page.updatedByUserId
+ *
+ * row.localizations         → page.localizations (per-locale translation overrides)
  */
 
 import type { Page, PageNode, PageTemplateConfig } from '@core/page-tree'
@@ -63,6 +65,7 @@ export function pageFromRow(row: DataRow): Page {
     nodes,
     rootNodeId,
     ...(template !== null ? { template } : {}),
+    ...(row.localizations ? { localizations: row.localizations } : {}),
     ownerUserId: row.authorUserId ?? null,
     createdByUserId: row.createdByUserId ?? null,
     updatedByUserId: row.updatedByUserId ?? null,

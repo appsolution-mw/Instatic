@@ -22,6 +22,7 @@ import { NodeTreeSchema } from './treeSchema'
 import { PageNodeSchema, type PageNode, parsePageNode } from './pageNode'
 import { PageTemplateConfigSchema, parsePageTemplate } from './pageTemplate'
 import { reindexNodeParents } from './parentIndex'
+import { RowLocalizationsSchema, parseRowLocalizations } from './localizations'
 
 // ---------------------------------------------------------------------------
 // PageSchema
@@ -48,6 +49,8 @@ export const PageSchema = Type.Object({
    * Silently dropped if invalid — handled in parsePage.
    */
   template: Type.Optional(PageTemplateConfigSchema),
+  /** Per-locale translation overrides — absent on untranslated pages. */
+  localizations: Type.Optional(RowLocalizationsSchema),
 })
 
 export type Page = Static<typeof PageSchema>
@@ -92,6 +95,7 @@ export function parsePage(raw: unknown, pageIndex: number): Page {
   reindexNodeParents(nodes)
 
   const template = parsePageTemplate(r.template)
+  const localizations = parseRowLocalizations(r.localizations)
 
   return {
     id: r.id,
@@ -107,5 +111,6 @@ export function parsePage(raw: unknown, pageIndex: number): Page {
     nodes,
     rootNodeId: r.rootNodeId,
     ...(template !== null ? { template } : {}),
+    ...(localizations ? { localizations } : {}),
   }
 }
