@@ -1,7 +1,7 @@
 import '../../src/modules/base'
 import '@core/loops/sources'
 import { registry } from '@core/module-engine'
-import { publishPage } from '@core/publisher'
+import { publishPage, buildPageAlternates, buildRowAlternates } from '@core/publisher'
 import { buildRouteFrame } from '@core/templates/contextFrames'
 import { buildPublishedSiteCssBundle } from './siteCssBundle'
 import { buildPublishedSiteModuleJsMap } from './moduleJsBundle'
@@ -10,8 +10,14 @@ import type { TemplateRenderDataContext } from '@core/templates/dynamicBindings'
 import { prefetchLoopData, publishedDataRowToLoopItem } from './loopPrefetch'
 import { prefetchMediaAssets } from './mediaPrefetch'
 import { getPublishVersion } from './publishState'
-import type { Page } from '@core/page-tree'
-import type { SiteCssBundle } from '@core/publisher'
+import {
+  localizeCells,
+  localizePage,
+  localizedSeo,
+  resolveSiteLocales,
+} from '@core/page-tree'
+import type { Page, ResolvedLocale, RowLocalizations, SiteDocument } from '@core/page-tree'
+import type { SiteCssBundle, LocaleAlternate } from '@core/publisher'
 import type { PublishedDataRow } from '@core/data/schemas'
 import type { DbClient } from '../db/client'
 import type { PublishedPageSnapshot } from '../repositories/publish'
@@ -75,6 +81,74 @@ interface RenderPublishedSnapshotContext {
    * a stale version and the hole endpoint would refuse to hydrate it.
    */
   publishVersion?: number
+  /**
+   * Resolved locale for this request (Task 4/5's `resolveRequestLocale`).
+   * For the default locale, `localizePage`/`localizeCells` both short-circuit
+   * to the original reference. `buildLocaleMeta` still emits a default-locale
+   * `localeMeta` (carrying only `lang` + the self-referencing hreflang set)
+   * when the site publishes 2+ locales with a `siteUrl` — otherwise it returns
+   * `undefined` and the render stays byte-identical to a pre-localization
+   * publish (the single-language invariant).
+   */
+  locale?: ResolvedLocale
+}
+
+/**
+ * Which shape `buildLocaleMeta` composes the page's public URL from —
+ * page-kind renders key off the `Page` itself (`buildPageAlternates`
+ * resolves its slug + root path); row-kind renders need the row's table
+ * route base + slug, which `buildPageAlternates` doesn't know how to
+ * compose (`buildRowAlternates` does).
+ */
+type AlternatesSource = { kind: 'page'; page: Page } | { kind: 'row'; routeBase: string; slug: string }
+
+/**
+ * Locale render context for `publishPage` — `<html lang>`, per-locale SEO
+ * override, and hreflang alternates.
+ *
+ * For a SECONDARY locale it always carries `lang` + per-locale `seo` + the
+ * alternate set. For the DEFAULT locale it is produced ONLY when the site
+ * publishes 2+ locales with a `siteUrl` set (so the alternate list is
+ * non-empty) — this makes hreflang reciprocal and self-referencing (spec §5),
+ * carrying only `lang` (the default code) + the full alternates, with `seo`
+ * left undefined so the default page's title/description stay untouched. It
+ * returns `undefined` for a single-language site (no alternates) or when no
+ * locale is in play at all, keeping that output byte-identical to a
+ * pre-localization publish.
+ */
+function buildLocaleMeta(
+  site: SiteDocument,
+  locale: ResolvedLocale | undefined,
+  localizations: RowLocalizations | undefined,
+  alternatesSource: AlternatesSource | undefined,
+): { lang: string; isDefault: boolean; seo?: { title?: string; description?: string }; alternates: LocaleAlternate[] } | undefined {
+  if (!locale) return undefined
+  const alternates = site.settings.siteUrl && alternatesSource
+    ? alternatesSource.kind === 'page'
+      ? buildPageAlternates({
+          siteUrl: site.settings.siteUrl.replace(/\/+$/, ''),
+          locales: resolveSiteLocales(site.settings),
+          page: alternatesSource.page,
+        })
+      : buildRowAlternates({
+          siteUrl: site.settings.siteUrl.replace(/\/+$/, ''),
+          locales: resolveSiteLocales(site.settings),
+          routeBase: alternatesSource.routeBase,
+          slug: alternatesSource.slug,
+          localizations,
+        })
+    : []
+  // Default locale with no alternates = single-language site → emit no
+  // localeMeta at all, so `<html lang>` fallback and hole placeholders stay
+  // exactly as before localization shipped.
+  if (locale.isDefault && alternates.length === 0) return undefined
+  return {
+    lang: locale.code,
+    isDefault: locale.isDefault,
+    // The default locale IS the primary content — no per-locale SEO override.
+    seo: locale.isDefault ? undefined : localizedSeo(localizations, locale.code),
+    alternates,
+  }
 }
 
 /**
@@ -90,6 +164,7 @@ async function renderMergedTemplate(
   snapshot: PublishedPageSnapshot,
   templateContext: TemplateRenderDataContext | undefined,
   ctx: RenderPublishedSnapshotContext,
+  localeMeta: ReturnType<typeof buildLocaleMeta>,
 ): Promise<{ html: string; jsModuleIds: string[]; publishVersion: number; cssBundle: SiteCssBundle }> {
   const publishVersion = ctx.publishVersion ?? getPublishVersion()
   const moduleJsMap = buildPublishedSiteModuleJsMap(snapshot.site, registry)
@@ -109,6 +184,7 @@ async function renderMergedTemplate(
     mediaAssets,
     loopEndpointBaseUrl: LOOP_ENDPOINT_BASE_URL,
     publishVersion,
+    localeMeta,
   })
   // Per-page injection set = candidates from the render (emitted ∪ hole
   // subtrees) ∩ the site module-JS map — over-inclusive candidates from
@@ -121,8 +197,20 @@ export async function renderPublishedSnapshot(
   snapshot: PublishedPageSnapshot,
   ctx: RenderPublishedSnapshotContext,
 ): Promise<RendererOutput> {
-  const page = snapshot.site.pages.find((candidate) => candidate.id === snapshot.pageRowId)
-  if (!page) throw new Error(`Published page "${snapshot.pageRowId}" not found in snapshot`)
+  const primaryPage = snapshot.site.pages.find((candidate) => candidate.id === snapshot.pageRowId)
+  if (!primaryPage) throw new Error(`Published page "${snapshot.pageRowId}" not found in snapshot`)
+
+  // Locale meta is derived from the UNTRANSLATED primary page — its
+  // `.localizations` map carries every locale's overrides, which is what
+  // `buildPageAlternates` needs to build every locale's href, not just the
+  // one being rendered.
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, primaryPage.localizations, { kind: 'page', page: primaryPage })
+  // `localizePage` applies node-prop overrides keyed by the PRIMARY page's
+  // node ids — it must run before `composeTemplateChain`, which rekeys
+  // (prefixes) every node id when the page is spliced into a layout outlet.
+  // Short-circuits to the same reference for the default locale (or no
+  // locale at all), which is the byte-identical invariant.
+  const page = ctx.locale ? localizePage(primaryPage, ctx.locale.code, ctx.locale.isDefault) : primaryPage
 
   // Wrap the page in any matching layout templates (everywhere → …), producing
   // one merged tree so the existing publish pipeline runs in a single pass.
@@ -137,7 +225,7 @@ export async function renderPublishedSnapshot(
     ? { entryStack: [], route: buildRouteFrame(ctx.url.toString()) }
     : undefined
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx)
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
   return { ...rendered, pageId: snapshot.pageRowId, slug: page.slug, siteId: snapshot.site.id }
 }
 
@@ -152,8 +240,11 @@ export async function renderPublishedNotFound(
   snapshot: PublishedPageSnapshot,
   ctx: RenderPublishedSnapshotContext,
 ): Promise<RendererOutput | null> {
-  const page = resolveNotFoundTemplate(snapshot.site)
-  if (!page) return null
+  const primaryPage = resolveNotFoundTemplate(snapshot.site)
+  if (!primaryPage) return null
+
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, primaryPage.localizations, { kind: 'page', page: primaryPage })
+  const page = ctx.locale ? localizePage(primaryPage, ctx.locale.code, ctx.locale.isDefault) : primaryPage
 
   const chain = resolveTemplateChain(snapshot.site, { kind: 'page' })
   const merged = composeTemplateChain(chain, { kind: 'page', page })
@@ -162,7 +253,7 @@ export async function renderPublishedNotFound(
     ? { entryStack: [], route: buildRouteFrame(ctx.url.toString()) }
     : undefined
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx)
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
   return { ...rendered, pageId: page.id, slug: page.slug, siteId: snapshot.site.id }
 }
 
@@ -177,15 +268,25 @@ export async function renderPublishedDataRowTemplate(
   if (chain.length === 0) return null // no entry template → 404 (unchanged behaviour)
   const merged = composeTemplateChain(chain, { kind: 'entry' })
 
+  // Row content is localized by cell, not by page-tree node — there is no
+  // `localizePage` equivalent here. Alternates are keyed off the row's table
+  // route base + slug (`buildRowAlternates`), not a `Page`.
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, row.localizations, {
+    kind: 'row',
+    routeBase: row.tableRouteBase,
+    slug: row.slug,
+  })
+  const cells = ctx.locale ? localizeCells(row.cells, row.localizations, ctx.locale.code) : row.cells
+
   // Seed the entry stack with the published row + route frame from the request
   // URL. Loop interceptors push/pop iteration items on top of this stack;
   // nodes outside any loop resolve their `currentEntry` bindings against this
   // seed. page/site/viewer frames are filled by `publishPage` from the document.
   const templateContext: TemplateRenderDataContext = {
-    entryStack: [publishedDataRowToLoopItem(row)],
+    entryStack: [publishedDataRowToLoopItem({ ...row, cells })],
     ...(ctx.url ? { route: buildRouteFrame(ctx.url.toString()) } : {}),
   }
 
-  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx)
+  const rendered = await renderMergedTemplate(merged, snapshot, templateContext, ctx, localeMeta)
   return { ...rendered, pageId: merged.id, slug: merged.slug, siteId: snapshot.site.id }
 }

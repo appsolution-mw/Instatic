@@ -80,6 +80,33 @@ function makeSnapshot() {
   }
 }
 
+/**
+ * Same fixture as `makeSnapshot`, plus a secondary "de" (published) and
+ * "fr" (unpublished) locale, and a "de" tree override on `text-node` so a
+ * locale-aware fragment render is observably different from the default.
+ */
+function makeLocalizedSnapshot() {
+  const snapshot = makeSnapshot()
+  snapshot.site.settings = {
+    ...snapshot.site.settings,
+    localization: {
+      defaultLocale: 'en',
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' as const },
+        { code: 'de', label: 'Deutsch', pathPrefix: 'de', published: true, fallback: 'primary' as const },
+        { code: 'fr', label: 'Français', pathPrefix: 'fr', published: false, fallback: 'primary' as const },
+      ],
+    },
+  }
+  snapshot.site.pages[0] = {
+    ...snapshot.site.pages[0],
+    localizations: {
+      de: { tree: { 'text-node': { text: 'Hallo vom Loch' } } },
+    },
+  }
+  return snapshot
+}
+
 // ---------------------------------------------------------------------------
 // Fake DB
 // ---------------------------------------------------------------------------
@@ -490,5 +517,110 @@ describe('hole fragments and CMS forms', () => {
     const html = await res.text()
     expect(html).toContain('data-instatic-page-token=')
     expect(html).toContain('data-instatic-page-id="page_1"')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// handleHoleRequest — locale parameter (Task 10)
+// ---------------------------------------------------------------------------
+
+describe('handleHoleRequest — locale parameter', () => {
+  it('renders the "de" tree override when ?locale=de is a published locale', async () => {
+    const snapshot = makeLocalizedSnapshot()
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const url = new URL(`http://localhost/_instatic/hole/text-node?v=${version}&locale=de`)
+    const res = await handleHoleRequest(new Request(url), url, { db })
+
+    expect(res.status).toBe(200)
+    const body = await res.text()
+    expect(body).toContain('Hallo vom Loch')
+    expect(body).not.toContain('Hello from hole')
+  })
+
+  it('renders the primary (English) content when no ?locale= is given, even on a localized site', async () => {
+    const snapshot = makeLocalizedSnapshot()
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const url = new URL(`http://localhost/_instatic/hole/text-node?v=${version}`)
+    const res = await handleHoleRequest(new Request(url), url, { db })
+
+    expect(res.status).toBe(200)
+    const body = await res.text()
+    expect(body).toContain('Hello from hole')
+    expect(body).not.toContain('Hallo vom Loch')
+  })
+
+  it('falls back to the default locale for an unknown ?locale= code (no 400)', async () => {
+    const snapshot = makeLocalizedSnapshot()
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const url = new URL(`http://localhost/_instatic/hole/text-node?v=${version}&locale=xx`)
+    const res = await handleHoleRequest(new Request(url), url, { db })
+
+    expect(res.status).toBe(200)
+    const body = await res.text()
+    expect(body).toContain('Hello from hole')
+  })
+
+  it('falls back to the default locale for an unpublished ?locale= code (no 400)', async () => {
+    const snapshot = makeLocalizedSnapshot()
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    // "fr" exists in settings.localization but published: false
+    const url = new URL(`http://localhost/_instatic/hole/text-node?v=${version}&locale=fr`)
+    const res = await handleHoleRequest(new Request(url), url, { db })
+
+    expect(res.status).toBe(200)
+    const body = await res.text()
+    expect(body).toContain('Hello from hole')
+  })
+
+  it('explicit ?locale=en (the default) behaves identically to no ?locale= param', async () => {
+    const snapshot = makeLocalizedSnapshot()
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const url = new URL(`http://localhost/_instatic/hole/text-node?v=${version}&locale=en`)
+    const res = await handleHoleRequest(new Request(url), url, { db })
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toContain('Hello from hole')
+  })
+
+  it('caches "en" and "de" fragments for the same node independently (distinct Layer B slots)', async () => {
+    const snapshot = makeLocalizedSnapshot()
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const urlEn = new URL(`http://localhost/_instatic/hole/text-node?v=${version}`)
+    const urlDe = new URL(`http://localhost/_instatic/hole/text-node?v=${version}&locale=de`)
+
+    const bodyEn = await (await handleHoleRequest(new Request(urlEn), urlEn, { db })).text()
+    const bodyDe = await (await handleHoleRequest(new Request(urlDe), urlDe, { db })).text()
+    // Re-request "en" — must still be English, not poisoned by the "de" render.
+    const bodyEnAgain = await (await handleHoleRequest(new Request(urlEn), urlEn, { db })).text()
+
+    expect(bodyEn).toContain('Hello from hole')
+    expect(bodyDe).toContain('Hallo vom Loch')
+    expect(bodyEnAgain).toContain('Hello from hole')
+  })
+
+  it('single-language site (no settings.localization) ignores a stray ?locale= param', async () => {
+    // Regression guard for the zero-diff invariant: a site with no
+    // localization config at all must still degrade gracefully.
+    const snapshot = makeSnapshot()
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const url = new URL(`http://localhost/_instatic/hole/text-node?v=${version}&locale=de`)
+    const res = await handleHoleRequest(new Request(url), url, { db })
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toContain('Hello from hole')
   })
 })

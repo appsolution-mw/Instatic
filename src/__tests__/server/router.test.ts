@@ -7,6 +7,7 @@ import type { DbClient, DbResult } from '../../../server/db'
 import {
   prepareInactiveSlot,
   writeArtefact,
+  writeStaticAsset,
   swapSlot,
 } from '../../../server/publish/staticArtefact'
 
@@ -151,6 +152,50 @@ describe('server router — Layer A disk artefact fast-path', () => {
     )
 
     // No DB snapshot → 404
+    expect(res.status).toBe(404)
+  })
+})
+
+describe('server router — /sitemap.xml', () => {
+  let uploadsDir: string
+
+  beforeEach(async () => {
+    uploadsDir = await mkdtemp(join(tmpdir(), 'router-sitemap-test-'))
+  })
+
+  afterEach(async () => {
+    await rm(uploadsDir, { recursive: true, force: true })
+  })
+
+  it('serves a baked sitemap.xml with an XML content-type', async () => {
+    const xml = '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/</loc></url></urlset>'
+    const { slot, slotDir } = await prepareInactiveSlot(uploadsDir)
+    await writeStaticAsset(slotDir, '/sitemap.xml', new TextEncoder().encode(xml))
+    await swapSlot(uploadsDir, slot)
+
+    const res = await handleServerRequest(
+      new Request('http://localhost/sitemap.xml'),
+      { db: makeFakeDb({ site: 1, owners: 1 }), uploadsDir },
+    )
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('application/xml; charset=utf-8')
+    expect(await res.text()).toBe(xml)
+  })
+
+  it('404s when no sitemap has been baked', async () => {
+    const res = await handleServerRequest(
+      new Request('http://localhost/sitemap.xml'),
+      { db: makeFakeDb({ site: 1, owners: 1 }), uploadsDir },
+    )
+    expect(res.status).toBe(404)
+  })
+
+  it('404s when no uploadsDir is configured at all', async () => {
+    const res = await handleServerRequest(
+      new Request('http://localhost/sitemap.xml'),
+      { db: makeFakeDb({ site: 1, owners: 1 }) },
+    )
     expect(res.status).toBe(404)
   })
 })

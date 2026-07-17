@@ -24,7 +24,7 @@ import type { Page, SiteDocument } from '@core/page-tree'
 import type { IModuleRegistry } from '@core/module-engine'
 import type { TemplateRenderDataContext } from '@core/templates/dynamicBindings'
 import { buildPageFrame, buildSiteFrame, buildRouteFrame } from '@core/templates/contextFrames'
-import { classNamesForClassIds } from '@core/page-tree'
+import { classNamesForClassIds, getDefaultLocaleCode } from '@core/page-tree'
 import {
   normalizeHtmlAttributeName,
   sanitizeRenderableHtmlAttribute,
@@ -42,6 +42,7 @@ import { hasPublishedRuntimeScripts, scriptTagsForRuntimeAssets } from '@core/si
 import { renderNode } from './renderNode'
 import { findDynamicNodeIds } from './dynamicDetection'
 import { collectHoleSubtreeModuleIds } from './holeSubtreeModules'
+import type { LocaleAlternate } from './hreflang'
 import type {
   RenderConfig,
   RenderAccumulators,
@@ -147,6 +148,29 @@ interface PublishPageOptions {
    * HTML representation the agent targets nodes through.
    */
   annotateNodeIds?: boolean
+  /**
+   * Locale render context. Present for a secondary-locale render, and — so
+   * hreflang is reciprocal — also for the DEFAULT locale whenever the site
+   * publishes 2+ locales with a `siteUrl` set (`isDefault: true`, carrying
+   * only `lang` + the self-referencing `alternates`, never per-locale content
+   * threading). Absent entirely for a single-language site, keeping that
+   * output byte-identical to a pre-localization publish.
+   */
+  localeMeta?: {
+    /** BCP-47 tag stamped into `<html lang="…">`. */
+    lang: string
+    /**
+     * True when this is the default-locale render (reciprocal-hreflang case).
+     * Suppresses per-locale content threading (`<instatic-hole
+     * data-instatic-locale>`) that only secondary locales need — the default
+     * locale's markup stays byte-identical apart from the alternate `<link>`s.
+     */
+    isDefault: boolean
+    /** Per-locale SEO override for this page — absent means fall back to site/page defaults. */
+    seo?: { title?: string; description?: string }
+    /** `<link rel="alternate" hreflang="…">` entries, including `x-default`. */
+    alternates: LocaleAlternate[]
+  }
 }
 
 /**
@@ -304,29 +328,40 @@ function bodyHtmlAttributes(value: unknown): string {
  *   isSafeUrl() (blocks `javascript:` / `vbscript:` schemes) and then
  *   escapeHtml()'d for safe attribute interpolation.
  * - `lang` honours WCAG 2.1 AA SC 3.1.1 and escapes the BCP-47 tag
- *   because settings.language is user-controlled.
+ *   because the resolved default locale code is user-controlled.
  */
 interface DocumentMetaTags {
   pageTitle: string
   metaDesc: string
   favicon: string
   langAttr: string
+  alternateLinks: string
 }
 
-function buildDocumentMetaTags(site: SiteDocument, page: Page): DocumentMetaTags {
+function buildDocumentMetaTags(
+  site: SiteDocument,
+  page: Page,
+  localeMeta: PublishPageOptions['localeMeta'],
+): DocumentMetaTags {
   const { settings } = site
-  const metaDesc = settings.metaDescription
-    ? `\n  <meta name="description" content="${escapeHtml(settings.metaDescription)}">`
+  const title = localeMeta?.seo?.title ?? settings.metaTitle ?? page.title ?? site.name
+  const description = localeMeta?.seo?.description ?? settings.metaDescription
+  const metaDesc = description
+    ? `\n  <meta name="description" content="${escapeHtml(description)}">`
     : ''
   const favicon =
     settings.faviconUrl && isSafeUrl(settings.faviconUrl)
       ? `\n  <link rel="icon" href="${escapeHtml(settings.faviconUrl)}">`
       : ''
+  const alternateLinks = (localeMeta?.alternates ?? [])
+    .map((a) => `\n  <link rel="alternate" hreflang="${escapeHtml(a.hreflang)}" href="${escapeHtml(a.href)}">`)
+    .join('')
   return {
-    pageTitle: escapeHtml(settings.metaTitle ?? page.title ?? site.name),
+    pageTitle: escapeHtml(title),
     metaDesc,
     favicon,
-    langAttr: escapeHtml(settings.language ?? 'en'),
+    alternateLinks,
+    langAttr: escapeHtml(localeMeta?.lang ?? getDefaultLocaleCode(settings)),
   }
 }
 
@@ -439,6 +474,7 @@ interface AssembledDocumentParts {
   csp: string
   pageTitle: string
   metaDesc: string
+  alternateLinks: string
   favicon: string
   styleHeadHtml: string
   importmapTag: string
@@ -458,7 +494,7 @@ function assembleHtmlDocument(parts: AssembledDocumentParts): string {
     `<head>\n` +
     `  <meta charset="UTF-8">\n` +
     `  <meta name="viewport" content="width=device-width, initial-scale=1.0">${parts.csp}\n` +
-    `  <title>${parts.pageTitle}</title>${parts.metaDesc}${parts.favicon}\n` +
+    `  <title>${parts.pageTitle}</title>${parts.metaDesc}${parts.alternateLinks}${parts.favicon}\n` +
     parts.styleHeadHtml +
     lineOrEmpty(parts.importmapTag) +
     lineOrEmpty(parts.headRuntimeScripts) +
@@ -513,6 +549,12 @@ export function publishPage(
     dynamicNodeIds: dynamicNodeIds.size > 0 ? dynamicNodeIds : undefined,
     publishVersion: options.publishVersion ?? 0,
     annotateNodeIds: options.annotateNodeIds,
+    // Hole locale threading is a SECONDARY-locale concern only — the default
+    // locale carries `localeMeta` solely for reciprocal hreflang, so its
+    // `<instatic-hole>` placeholders must stay unprefixed (byte-identical).
+    // `renderNode` reads this for `<instatic-hole data-instatic-locale>`.
+    localeCode:
+      options.localeMeta && !options.localeMeta.isDefault ? options.localeMeta.lang : undefined,
   }
 
   // Mutable outputs, owned here and threaded by reference through the whole
@@ -555,7 +597,7 @@ export function publishPage(
     acc.cssMap,
   )
 
-  const meta = buildDocumentMetaTags(site, page)
+  const meta = buildDocumentMetaTags(site, page, options.localeMeta)
   const runtime = buildRuntimeAssetsBlock(options, acc)
   const csp = buildContentSecurityPolicy(runtime.anyScriptTag, runtime.importmap, acc.cspSources)
 
@@ -564,6 +606,7 @@ export function publishPage(
     csp,
     pageTitle: meta.pageTitle,
     metaDesc: meta.metaDesc,
+    alternateLinks: meta.alternateLinks,
     favicon: meta.favicon,
     styleHeadHtml,
     importmapTag: runtime.importmapTag,

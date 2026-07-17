@@ -30,6 +30,8 @@ export {
 } from './styleRule'
 export { SiteShellSchema } from './siteDocument'
 export {   parsePageTemplate } from './pageTemplate'
+export { LocaleConfigSchema, LocalizationSettingsSchema } from './siteSettings'
+export { LocaleContentOverrideSchema, RowLocalizationsSchema, parseRowLocalizations } from './localizations'
 
 // Types — derived from schemas. Schemas are the source of truth.
 export type { Breakpoint } from './breakpoint'
@@ -46,7 +48,8 @@ export type {
   StyleRuleKind,
 } from './styleRule'
 export type { Condition, ConditionDef } from './condition'
-export type { SiteSettings } from './siteSettings'
+export type { SiteSettings, LocaleConfig, LocalizationSettings, ResolvedLocale } from './siteSettings'
+export type { LocaleContentOverride, RowLocalizations } from './localizations'
 export type { SiteShell, SiteDocument } from './siteDocument'
 export type {
   DecorativeSiteExplorerSectionId,
@@ -61,6 +64,10 @@ export type {
 // Defaults
 export { DEFAULT_BREAKPOINTS, breakpointMediaQuery, defaultBreakpointMediaQuery } from './breakpoint'
 export { DEFAULT_SITE_SETTINGS } from './siteSettings'
+
+// Localization helpers
+export { resolveSiteLocales, getDefaultLocaleCode } from './siteSettings'
+export { localizePage, localizedPageSlug, localizedRowSlug, localizedSeo, localizeCells, hasLocaleTranslation } from './localize'
 
 // Condition helpers
 export { conditionId, conditionLabel, makeConditionDef, parseConditions } from './condition'

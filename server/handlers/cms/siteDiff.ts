@@ -174,7 +174,8 @@ function diffSettings(
   // Structural fields — install identity / runtime config / editor prefs.
   const structuralKeys: Array<keyof SiteShell['settings']> = [
     'faviconUrl',
-    'language',
+    'siteUrl',
+    'localization',
     'shortcuts',
   ]
   for (const key of structuralKeys) {

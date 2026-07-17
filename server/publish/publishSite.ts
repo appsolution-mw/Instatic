@@ -23,6 +23,7 @@ import type { PublishedRuntimePackageImportmap, SiteCssBundle } from '@core/publ
 import { normalizeSiteRuntimeConfig } from '@core/site-runtime'
 import { registry } from '@core/module-engine'
 import { isTemplatePage, resolveNotFoundTemplate } from '@core/templates'
+import { hasLocaleTranslation, localizedPageSlug, resolveSiteLocales } from '@core/page-tree'
 import type { DbClient } from '../db/client'
 import { nextDataRowVersionNumber } from '../repositories/data'
 import {
@@ -49,6 +50,7 @@ import {
 } from './staticArtefact'
 import { buildPublishedSiteCssBundle } from './siteCssBundle'
 import { bakePublishedDataRowArtefacts } from './bakeDataRows'
+import { buildSitemapXml } from './sitemap'
 import { bumpPublishVersion, getPublishVersion, withPublishLock } from './publishState'
 
 interface PublishResult {
@@ -127,6 +129,16 @@ async function publishDraftSiteLocked(
     })),
   }
 
+  // Every locale the site bakes Layer A artefacts for. A site without
+  // `settings.localization` resolves to exactly one entry (the implicit
+  // default locale, `basePath: ''`) — the loop below then runs once per page
+  // with that locale, and `buildLocaleMeta` emits no `localeMeta` for a lone
+  // published locale, so single-locale sites keep byte-identical output. (With
+  // 2+ published locales the default locale's artefact also carries the
+  // reciprocal self-referencing hreflang set.)
+  const locales = resolveSiteLocales(publishedSite.settings)
+  const publishedLocales = locales.filter((l) => l.published)
+
   const siteSnapshotId = nanoid()
   const snapshots: PublishedPageSnapshot[] = []
   // Runtime JS bytes for every page, collected for the Layer A disk write so
@@ -163,6 +175,7 @@ async function publishDraftSiteLocked(
       versionNumber,
       runtimeAssets: snapshot.runtimeAssets ?? null,
       runtimeFiles: runtimeBuild.files,
+      localizations: page.localizations ?? null,
     })
     for (const file of runtimeBuild.files) {
       runtimeAssetFiles.push({ publicPath: file.publicPath, bytes: file.bytes })
@@ -231,51 +244,69 @@ async function publishDraftSiteLocked(
       }
 
       // The 404 page: bake the notFound template (wrapped in its everywhere
-      // layout chain) to `404.html`. Baked FIRST so a literal page with slug
-      // `404` — if anyone creates one — overwrites it below and stays
-      // authoritative for both `/404` and the static-export error page.
+      // layout chain) to `404.html` — once per published locale. Baked FIRST
+      // so a literal page with slug `404` — if anyone creates one — overwrites
+      // it below and stays authoritative for both `/404` and the
+      // static-export error page. No hide-rule here: the 404 page is the
+      // universal fallback, not routed content — every published locale gets
+      // one, translated or not.
       const notFoundPage = resolveNotFoundTemplate(publishedSite)
       const notFoundSnapshot = notFoundPage
         ? snapshots.find((s) => s.pageRowId === notFoundPage.id)
         : undefined
       if (notFoundSnapshot) {
-        try {
-          const rendered = await renderPublishedNotFound(notFoundSnapshot, {
-            db,
-            url: new URL(`http://localhost${NOT_FOUND_ARTEFACT_URL_PATH}`),
-            publishVersion: nextPublishVersion,
-          })
-          if (rendered) {
-            const html = await applyPublishedHtmlPipeline(rendered, db)
-            await writeArtefact(slotDir, NOT_FOUND_ARTEFACT_URL_PATH, html)
-            collectCssFiles(rendered.cssBundle)
+        for (const locale of publishedLocales) {
+          const urlPath = `${locale.basePath}${NOT_FOUND_ARTEFACT_URL_PATH}`
+          try {
+            const rendered = await renderPublishedNotFound(notFoundSnapshot, {
+              db,
+              url: new URL(`http://localhost${urlPath}`),
+              publishVersion: nextPublishVersion,
+              locale,
+            })
+            if (rendered) {
+              const html = await applyPublishedHtmlPipeline(rendered, db)
+              await writeArtefact(slotDir, urlPath, html)
+              collectCssFiles(rendered.cssBundle)
+            }
+          } catch (err) {
+            console.error('[publish:site] failed to bake the 404 artefact for', urlPath, '(falls through to live renderer):', err)
           }
-        } catch (err) {
-          console.error('[publish:site] failed to bake the 404 artefact (falls through to live renderer):', err)
         }
       }
 
-      // HTML artefacts (or hole shells) for every page. A page that fails to
-      // render (e.g. a VC ref cycle) is skipped and falls through to the live
-      // renderer at request time — one bad page never aborts the whole bake.
-      for (const snapshot of snapshots) {
-        const page = snapshot.site.pages.find((p) => p.id === snapshot.pageRowId)
-        if (!page || isTemplatePage(page)) continue // template pages only ever wrap; never baked at their own slug
-        const urlPath = page.slug === 'index' ? '/' : `/${page.slug}`
-        try {
-          const syntheticUrl = new URL(`http://localhost${urlPath}`)
-          const rendered = await renderPublishedSnapshot(snapshot, {
-            db,
-            url: syntheticUrl,
-            publishVersion: nextPublishVersion,
-          })
-          const html = await applyPublishedHtmlPipeline(rendered, db)
-          await writeArtefact(slotDir, urlPath, html)
-          // The render's own bundle covers template-composed hashes the raw
-          // page bundle above cannot (the merged page's userStyles).
-          collectCssFiles(rendered.cssBundle)
-        } catch (err) {
-          console.error('[publish:site] failed to bake artefact for', urlPath, '(falls through to live renderer):', err)
+      // HTML artefacts (or hole shells) for every page, baked once per
+      // published locale. A page/locale pair that fails to render (e.g. a VC
+      // ref cycle) is skipped and falls through to the live renderer at
+      // request time — one bad page never aborts the whole bake.
+      for (const locale of publishedLocales) {
+        for (const snapshot of snapshots) {
+          const page = snapshot.site.pages.find((p) => p.id === snapshot.pageRowId)
+          if (!page || isTemplatePage(page)) continue // template pages only ever wrap; never baked at their own slug
+          // `fallback: 'hide'` policy: a secondary locale with no translation
+          // entry at all for this page is not routable there — skip baking an
+          // artefact the router would never resolve to (and Layer A's disk
+          // fast-path has no hide-rule awareness of its own).
+          if (!locale.isDefault && locale.fallback === 'hide' && !hasLocaleTranslation(page.localizations, locale.code)) continue
+          const slug = localizedPageSlug(page, locale.code, locale.isDefault)
+          const urlPath = locale.basePath + (slug === 'index' ? '/' : `/${slug}`)
+          try {
+            const syntheticUrl = new URL(`http://localhost${urlPath}`)
+            const rendered = await renderPublishedSnapshot(snapshot, {
+              db,
+              url: syntheticUrl,
+              publishVersion: nextPublishVersion,
+              locale,
+            })
+            const html = await applyPublishedHtmlPipeline(rendered, db)
+            await writeArtefact(slotDir, urlPath, html)
+            // The render's own bundle covers template-composed hashes the raw
+            // page bundle above cannot (the merged page's userStyles) — and,
+            // per locale, translated text can shift the userStyles hash too.
+            collectCssFiles(rendered.cssBundle)
+          } catch (err) {
+            console.error('[publish:site] failed to bake artefact for', urlPath, '(falls through to live renderer):', err)
+          }
         }
       }
 
@@ -285,6 +316,31 @@ async function publishDraftSiteLocked(
       // ALL row routes would fall to the live renderer after a full publish.
       const rowBake = await bakePublishedDataRowArtefacts(db, slotDir, nextPublishVersion)
       for (const cssBundle of rowBake.cssBundles) collectCssFiles(cssBundle)
+
+      // sitemap.xml — baked only when `settings.siteUrl` is set (an absolute
+      // origin is required to build absolute <loc> URLs). Reuses the page
+      // list this bake already built (minus template pages, which are never
+      // real routes) and the row list `bakePublishedDataRowArtefacts` just
+      // collected, so no extra DB round trip. Trade-off: an INCREMENTAL row
+      // publish (`publishRow.ts`) does not refresh this file — it only
+      // refreshes on the next full publish.
+      if (publishedSite.settings.siteUrl) {
+        try {
+          const xml = buildSitemapXml({
+            siteUrl: publishedSite.settings.siteUrl,
+            locales,
+            pages: publishedSite.pages.filter((page) => !isTemplatePage(page)),
+            rows: rowBake.rows,
+          })
+          await writeStaticAsset(slotDir, '/sitemap.xml', encoder.encode(xml))
+        } catch (err) {
+          // The inactive slot starts empty (`prepareInactiveSlot` wipes it),
+          // so a failure here does not block the swap — it just leaves this
+          // publish's slot without a `/sitemap.xml` until the next one
+          // succeeds. One bad sitemap build never aborts the whole publish.
+          console.error('[publish:site] failed to bake sitemap.xml:', err)
+        }
+      }
 
       for (const [publicPath, bytes] of assetsByPath) {
         await writeStaticAsset(slotDir, publicPath, bytes)

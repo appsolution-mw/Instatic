@@ -124,7 +124,8 @@ type SiteSettings = {
   metaTitle?:       string
   metaDescription?: string
   faviconUrl?:      string
-  language?:        string
+  siteUrl?:         string                  // absolute origin of published site, e.g. https://example.com
+  localization?:    LocalizationSettings    // optional localization configuration
   framework?:       FrameworkSettings       // colors, typography, spacing, preferences — absent when disabled
   fonts?:           SiteFontsSettings       // installed font library + editable font tokens
   shortcuts:        Record<string, string>  // keyboard shortcut overrides

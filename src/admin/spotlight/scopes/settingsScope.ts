@@ -22,6 +22,20 @@ const SETTINGS_COMMANDS: Command[] = [
     },
   },
   {
+    id: 'scope.settings.languages',
+    title: 'Languages',
+    subtitle: 'Configure locales, publishing, and fallback behavior',
+    group: 'settings',
+    iconName: 'globe-solid',
+    keywords: ['languages', 'locale', 'localization', 'i18n', 'translation'],
+    workspaces: ['site'],
+    run: async (ctx) => {
+      ctx.closeSpotlight()
+      const { useEditorStore } = await import('@site/store/store')
+      useEditorStore.getState().openSettings('languages')
+    },
+  },
+  {
     id: 'scope.settings.publishing',
     title: 'Publishing',
     subtitle: 'Configure publishing and deployment settings',

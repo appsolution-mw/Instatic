@@ -1,0 +1,297 @@
+# Localization
+
+Multi-language sites: locale configuration, per-row translation overrides, prefix-based routing, per-locale publishing, and hreflang/sitemap SEO.
+
+Instatic renders one page tree per page — there is no per-locale copy of the tree. A locale's content is a sparse **override layer** resolved on top of the primary (default-locale) content at read time. Structure (which nodes exist, their order, their children) always comes from the primary tree; only prop values, slugs, cell values, and SEO fields can be overridden per locale.
+
+---
+
+## TL;DR
+
+- Locale config lives in `SiteSettings.localization` (`LocalizationSettings`: `defaultLocale` + `locales[]`) plus `SiteSettings.siteUrl` (absolute origin, required for hreflang/sitemap). Source of truth: `src/core/page-tree/siteSettings.ts`.
+- `resolveSiteLocales(settings)` is the one normalizer every consumer (router, publisher, bake, editor) calls — always returns at least one locale, default first with `basePath: ''`.
+- Per-row translations live in `RowLocalizations` (`data_rows.localizations_json` / `data_row_versions.localizations_json`, migration `021_row_localizations`) — a sparse `{ [localeCode]: { slug?, cells?, tree?, seo?, sourceHash? } }` map. Source of truth: `src/core/page-tree/localizations.ts`.
+- One resolution engine, `src/core/page-tree/localize.ts`, backs every surface: `localizePage`, `localizeCells`, `localizedPageSlug`, `localizedRowSlug`, `hasLocaleTranslation`. Nothing else re-implements fallback semantics.
+- Routing is **prefix-only** in this phase: `resolveRequestLocale` (`server/publish/localeRouting.ts`) strips a matched, published locale's `basePath` from the pathname. Domain-per-locale is config-only until a later phase (see "Roadmap").
+- A `fallback: 'hide'` secondary locale 404s any page/row it has no translation entry for; `fallback: 'primary'` serves the primary content at the localized URL instead.
+- A full publish bakes Layer A artefacts **once per published locale** under `current/<basePath>/...` (default locale unprefixed at the root); `sitemap.xml` is baked once, when `siteUrl` is set, with `<xhtml:link>` hreflang alternates.
+- Layer C hole fragments carry the requesting locale via `data-instatic-locale` → `&locale=` on the fetch URL; omitted entirely for the default locale (zero-diff invariant).
+- Admin UI: Settings → Languages (`src/admin/modals/Settings/sections/LanguagesSection.tsx`) manages `localization.locales`; Settings → General has the `siteUrl` field.
+- Not yet built: changing the default locale via UI, domain routing, editor-side translation UI, AI-assisted translation. See "Roadmap".
+
+---
+
+## Locale model
+
+### Site-level config — `SiteSettings.localization`
+
+```ts
+// src/core/page-tree/siteSettings.ts
+export interface LocaleConfig {
+  code: string                          // BCP-47 tag: "de", "en", "fr-CH"
+  label: string                         // display name
+  pathPrefix?: string                   // URL segment; defaults to `code`. Ignored for the default locale.
+  domain?: string                       // dedicated host — config-only, not routed yet (see Roadmap)
+  published: boolean                    // unpublished locales are never routed, baked, or listed
+  fallback: 'primary' | 'hide'          // untranslated content: serve primary, or 404
+}
+
+export interface LocalizationSettings {
+  defaultLocale: string
+  locales: LocaleConfig[]
+}
+```
+
+`SiteSettings` also carries `siteUrl?: string` — the published site's absolute origin, required to emit hreflang `<link>` tags and `sitemap.xml` entries (both need absolute URLs). Both fields are optional; a site with neither is a single-language site with no behavior change from pre-localization output.
+
+A legacy top-level `language: string` field (pre-dating this feature) is no longer part of `SiteSettingsSchema`. `parseSiteSettings` tolerantly folds a persisted `language` value into an equivalent single-locale `LocalizationSettings` on read, so no old data is silently dropped — but nothing ever writes `language` again.
+
+### The normalized locale list — `resolveSiteLocales`
+
+```ts
+export interface ResolvedLocale {
+  code: string
+  label: string
+  basePath: string        // '' for the default locale, '/<prefix>' for secondary locales
+  domain?: string
+  published: boolean
+  fallback: 'primary' | 'hide'
+  isDefault: boolean
+}
+
+export function resolveSiteLocales(settings: SiteSettings): ResolvedLocale[]
+```
+
+Every consumer — the router, every bake path, the hreflang/sitemap builders, the hole endpoint — calls `resolveSiteLocales`, never `settings.localization` directly. Its normalization rules:
+
+- Returns **at least one** entry, always. A site with no `localization` config resolves to a single implicit default locale (`code` from `getDefaultLocaleCode` — `localization?.defaultLocale ?? 'en'`, `basePath: ''`, `published: true`).
+- The default locale is always **first**, always `basePath: ''`, and always `published: true` (its `LocaleConfig.published` flag, if present, is ignored — the default locale is unconditionally reachable at the site root).
+- Secondary locales get `basePath: '/<pathPrefix-or-code>'` (leading/trailing slashes stripped), and their `published` / `fallback` / `domain` are taken as configured.
+
+This is why single-locale sites are byte-identical to pre-localization output everywhere: the loop that every bake/render path runs "once per published locale" runs exactly once, with `basePath: ''`, which every locale-aware function (`localizePage`, `buildLocaleMeta`, etc.) short-circuits into a no-op for.
+
+### Per-row override layer — `RowLocalizations`
+
+```ts
+// src/core/page-tree/localizations.ts
+export interface LocaleContentOverride {
+  slug?: string
+  cells?: Record<string, unknown>                          // translated CMS field values, keyed by field id
+  tree?: Record<string, Record<string, unknown>>            // nodeId → { propKey: value } prop-level overrides
+  seo?: { title?: string; description?: string }
+  sourceHash?: string                                        // hash of primary content at translation time (staleness tracking)
+}
+
+export type RowLocalizations = Record<string, LocaleContentOverride>  // keyed by locale code
+```
+
+`RowLocalizations` lives on `Page` (via `DataRow.localizations`, `src/core/data/pageFromRow.ts` maps `row.localizations → page.localizations`) and on any other `DataRow`. It is stored in `data_rows.localizations_json` and frozen into `data_row_versions.localizations_json` at publish time (migration `021_row_localizations`, additive on both dialects — see [`docs/reference/database-dialects.md`](../reference/database-dialects.md)). Every `LocaleContentOverride` field is independently optional: a translation can override only the slug, only the SEO title, only some cells, or any combination — the resolution engine treats "no entry for this locale" and "an entry with only some fields set" consistently.
+
+`saveDataRowDraft`'s draft-cell write path only touches `localizations_json` when the caller explicitly passes `localizations` — omitting it (as every current editor save does) leaves stored translations untouched. An unconditional `?? null` write would silently wipe translations on every ordinary content save; this is guarded by a regression test (`server/repositories/data/rows/__tests__/localizations.test.ts`).
+
+---
+
+## The resolution engine — `src/core/page-tree/localize.ts`
+
+One module resolves locale content everywhere — the editor canvas (future), the publisher, the router, and the bake paths all import from it, so fallback semantics can never drift between surfaces.
+
+| Function | Contract |
+|---|---|
+| `localizedRowSlug(primarySlug, localizations, localeCode, isDefault)` | The effective slug: the locale's `slug` override when it is a **non-blank, trimmed** string, else `primarySlug`. The default locale always returns `primarySlug`. This is the single slug rule — the router, every bake path, and hreflang/sitemap composition all call it (or its page-shaped delegate below), so a blank-string override can never make one surface advertise a URL another surface won't serve. |
+| `localizedPageSlug(page, localeCode, isDefault)` | `localizedRowSlug(page.slug, page.localizations, localeCode, isDefault)` — the page-shaped special case. |
+| `hasLocaleTranslation(localizations, localeCode)` | `true` iff `localizations?.[localeCode] !== undefined` — ANY entry at all (slug, cells, tree, seo, or any combination) counts as "translated." This is the single definition behind the `fallback: 'hide'` policy, shared by route resolution and every publish-time bake path. |
+| `localizedSeo(localizations, localeCode)` | `localizations?.[localeCode]?.seo` — per-locale `{ title?, description? }` override. |
+| `localizePage(page, localeCode, isDefault)` | Returns `page` unchanged for the default locale or an absent override (no allocation). Otherwise patches `props` on existing node ids from `override.tree`; overrides referencing a deleted node id are silently ignored. Structure (node existence, order, children) is **never** localized — only `localizedPageSlug`'s slug and per-node `props`. |
+| `localizeCells(cells, localizations, localeCode)` | Shallow-merges `override.cells` over the primary `cells` object; returns `cells` unchanged when no override exists. |
+
+**Structure always comes from the primary tree.** A translation cannot add, remove, or reorder nodes — only override prop values on nodes that already exist. This keeps a locale's rendered DOM shape identical to the primary page (same node ids, same nesting), which is what lets `localizePage` be applied safely even inside a hole fragment or after `composeTemplateChain` node-id rekeying (see "Publish layout" below).
+
+---
+
+## Routing
+
+Routing in this phase is **prefix-only**; `LocaleConfig.domain` is stored and surfaced in the settings UI but not yet consulted by the router (see "Roadmap").
+
+### `resolveRequestLocale` — `server/publish/localeRouting.ts`
+
+```ts
+export function resolveRequestLocale(
+  pathname: string,
+  locales: ResolvedLocale[],
+): { locale: ResolvedLocale; innerPath: string }
+```
+
+Iterates the locale list (skipping the default, unpublished locales, and any `basePath: ''` entry), matches `pathname` against each `basePath` as a **whole path segment** (`pathname === basePath`, `=== basePath + '/'`, or `startsWith(basePath + '/')`) — `/english` never matches a `/en` prefix. On no match, falls back to the default locale with the pathname untouched. `resolvePublicRoute` (`server/publish/publicRouter.ts`) calls this **first**, before any DB-backed route lookup, deriving the locale list from the latest published site snapshot (or the single implicit default when nothing has published yet).
+
+### Serving a secondary locale's route
+
+For the default locale, route resolution is byte-for-byte the pre-localization lookup (page-by-slug → row-by-route → redirect → not-found), just parameterised on the already-stripped `innerPath`.
+
+For a secondary, published locale, `resolveSecondaryLocaleRoute` (in `publicRouter.ts`) resolves in two passes, mirrored for both pages and rows:
+
+1. **Explicit translated slug.** Look up content whose `localizedPageSlug`/`localizedRowSlug` for this locale equals the requested inner slug. This also catches content-only translations (no slug override) at their *primary* slug — `localizedRowSlug` falls back to the primary slug when no override is set, so `/en/blog` still serves a page whose only translation is a tree/cells override.
+2. **`fallback: 'hide'` gate.** `hasLocaleTranslation(localizations, locale.code)` decides whether an item with **no** translation entry at all is reachable under this locale: `fallback: 'primary'` serves the primary content at the localized URL; `fallback: 'hide'` 404s.
+
+A page/row that has been **renamed** for a locale (an explicit, non-blank slug override different from the primary slug) is reachable only at the translated slug — its old primary slug is not a valid alias under that locale, regardless of the `fallback` policy (which governs genuinely untranslated content, not renamed content).
+
+### 404s are locale-aware too
+
+`renderNotFoundResponse` resolves the request's locale the same way, and serves a locale-prefixed baked `404.html` (`<basePath>/404`) before falling back to the root `/404` or a live render. The Layer B not-found cache key is locale-prefixed (`${locale.basePath}/404`) so one locale's rendered 404 body can never be served to, or evict, another locale's slot.
+
+---
+
+## Publish layout
+
+A full publish (`publishDraftSite`, `server/publish/publishSite.ts`) bakes Layer A artefacts **once per published locale** — `resolveSiteLocales(publishedSite.settings).filter(l => l.published)`:
+
+```text
+uploads/published/current/
+├── index.html                 ← default locale, root (basePath: '')
+├── about.html
+├── 404.html
+├── en/                        ← secondary locale, basePath '/en'
+│   ├── index.html
+│   ├── about-us.html          ← localizedPageSlug('about', 'en', false) may differ from the primary slug
+│   └── 404.html
+├── posts/hello-world.html     ← default-locale data row
+├── en/posts/hello-world.html  ← secondary-locale data row (or its translated slug)
+├── sitemap.xml                ← baked once, only when settings.siteUrl is set
+├── _instatic/css/...          ← locale-invariant, baked once
+└── _instatic/assets/...       ← locale-invariant, baked once
+```
+
+- **404 bake** ignores the hide rule — every published locale gets a 404 page regardless of translation state, since it's the universal fallback, not routed content.
+- **Page bake**: for each page × published locale, a secondary locale under `fallback: 'hide'` with `!hasLocaleTranslation(page.localizations, locale.code)` is skipped entirely — no artefact is written, because Layer A's disk read (`readArtefact`) has no hide-rule awareness of its own; an artefact that shouldn't exist must never be written. Otherwise the page renders through `renderPublishedSnapshot(..., { locale })` and bakes to `locale.basePath + (slug === 'index' ? '/' : '/' + slug)`.
+- **Row bake** (`server/publish/bakeDataRows.ts`) mirrors the page loop, one artefact per (row, published locale), skipped under the same hide rule, bake path `locale.basePath + publicRowPath(tableRouteBase, effectiveSlug)`.
+- **Runtime JS / CSS bundles** (`reset`, `framework`, `style`) are **locale-invariant** and baked once outside the locale loop — translated text can shift the page-scoped `userStyles` hash, so that one bundle is still recomputed per render.
+- **Incremental single-row publish** (`server/publish/publishRow.ts`, `publishDataRow`) applies the same per-locale write + hide-rule skip, and derives each locale's *previous* effective slug from the frozen `data_row_versions.localizations_json` of the prior publish to remove any stale localized artefact (a primary rename inherited by an override-less locale, a changed override, or a deleted override falling back to the primary slug). `removeDataRowArtefact` (unpublish / soft-delete / status retraction) loops every published locale the same way.
+
+Single-locale sites are provably unaffected: `resolveSiteLocales` with no `localization` config always yields exactly one `basePath: ''` locale, so every one of the loops above runs once, identically to the pre-localization single bake.
+
+---
+
+## SEO — hreflang and sitemap
+
+### `<html lang>` and per-locale SEO
+
+`publishPage`'s `options.localeMeta` (`{ lang, isDefault, seo?, alternates }`) is `undefined` only for a **single-language site** (one published locale, or no `siteUrl`) — this is what keeps that output byte-identical to pre-localization HTML. For a secondary locale, `buildLocaleMeta` (`server/publish/publicRenderer.ts`) supplies `lang: locale.code`, `isDefault: false`, `seo` from `localizedSeo(...)` (falling back to the page's own `metaTitle`/`metaDescription` when the override omits a field), and the hreflang alternate list. For the **default locale** on a site that publishes 2+ locales with a `siteUrl`, `buildLocaleMeta` still returns a `localeMeta` — `isDefault: true`, `lang` = the default code (identical to the pre-localization `<html lang>`), `seo` left undefined, and the full self-referencing alternate set — so hreflang is reciprocal (see below). `isDefault: true` suppresses only the per-locale content threading (`<instatic-hole data-instatic-locale>`), keeping the default page's markup byte-identical apart from the added alternate `<link>`s.
+
+### hreflang alternates — `src/core/publisher/hreflang.ts`
+
+```ts
+buildPageAlternates({ siteUrl, locales, page }): LocaleAlternate[]
+buildRowAlternates({ siteUrl, locales, routeBase, slug, localizations }): LocaleAlternate[]
+```
+
+Both are pure functions (no I/O). Rules, shared by both:
+
+- One entry per **published** locale, `hreflang: locale.code`, `href` composed from `siteUrl + locale.basePath + <path>` (page: `pageAlternateHref`; row: `rowAlternateHref`, which joins the table's route base — `buildPageAlternates` has no concept of a table route base, so this is a parallel function, not a wrapper).
+- A `fallback: 'hide'` secondary locale only contributes an entry when `hasLocaleTranslation(...)` is true for that item.
+- A trailing `hreflang="x-default"` entry always points at the default locale's URL.
+- Returns `[]` when at most one locale is published — hreflang is noise on a single-language site.
+
+**hreflang is reciprocal and self-referencing** (spec §5). On a site that publishes 2+ locales with a `siteUrl`, the default-locale page emits the *same* alternate set as every secondary locale — it links to `/de/…`, `/en/…`, and an `x-default`, including a self-referencing entry for its own URL. This is what search engines that require reciprocal hreflang pairs need to trust the cluster. The default locale carries these `<link>`s via a `localeMeta` with `isDefault: true` (which keeps its content rendering byte-identical — no `data-instatic-locale` threading). Only a genuine **single-language site** (one published locale, or no `siteUrl`) emits no alternates at all, staying byte-identical to pre-localization output.
+
+Row-rendered pages (`renderPublishedDataRowTemplate`) get the same `<link rel="alternate">` treatment via `buildRowAlternates` — a published data row at `/en/posts/hello-world` emits hreflang alternates exactly like a page route does.
+
+### `sitemap.xml` — `server/publish/sitemap.ts`
+
+```ts
+buildSitemapXml({ siteUrl, locales, pages, rows }): string
+```
+
+Pure, no I/O. One `<url>` per (page or row) × published locale, applying the same `fallback: 'hide'` rule as the bake loops. `pages` must already be pre-filtered to non-template pages by the caller (`isTemplatePage`). Each `<url>` carries the full `<xhtml:link rel="alternate" hreflang="...">` set from `buildPageAlternates`/`buildRowAlternates`; `<loc>` is composed by the exact same `pageAlternateHref`/`rowAlternateHref` functions the alternates use, so `<loc>` and its own alternates can never disagree.
+
+`publishSite.ts` bakes `/sitemap.xml` **only when `settings.siteUrl` is set** — the sitemap opts in, it isn't unconditional. It is written inside the same per-artefact try/catch as everything else, so one bad sitemap build never aborts the whole publish; the new slot is simply left without a `/sitemap.xml` until the next successful full publish. **An incremental single-row publish does not refresh `sitemap.xml`** — it only refreshes on the next full publish (documented in `publishSite.ts` and `server/router.ts`).
+
+Served by `GET /sitemap.xml` (`tryServeSitemap` in `server/router.ts`), read straight off the `current` slot symlink like every other Layer A artefact — `content-type: application/xml; charset=utf-8`, 404 when nothing has baked one.
+
+---
+
+## Layer C — locale-aware hole fragments
+
+`<instatic-hole>` placeholders (`src/core/publisher/renderNode.ts`) carry `data-instatic-locale="<code>"` whenever the page render's `RenderConfig.localeCode` is set — which happens only for a non-default-locale render (`publishPage` sets `config.localeCode = options.localeMeta?.lang`). For the default locale the attribute is omitted entirely, keeping the emitted markup byte-identical to pre-localization output.
+
+The Layer C runtime (`server/publish/holeRuntime.ts`) reads `el.dataset.instaticLocale` and appends `&locale=<code>` to the fragment fetch URL:
+
+```text
+GET /_instatic/hole/<nodeId>?v=<publishVersion>&u=<page-url>&locale=<code>
+```
+
+`handleHoleRequest` (`server/handlers/cms/hole.ts`) resolves `?locale=` against `resolveSiteLocales(snap.site.settings)`: an unknown, unpublished, or missing code falls back to the default locale rather than a 400 — mirroring `resolveRequestLocale`'s own graceful-degradation style (the existing `?v=` staleness check already covers "content moved on"). The resolved locale is applied via `localizePage` before rendering the node subtree, and threaded into `renderHoleFragment`'s `RenderConfig.localeCode` so any nested hole inside the fragment carries the same locale.
+
+The shared-hole Layer B cache key includes `locale=<code>` **only for a non-default locale** — the default-locale (or single-language-site) cache key format is untouched, so the zero-diff invariant holds at the cache-key level too.
+
+---
+
+## Admin UI
+
+### Settings → Languages
+
+`src/admin/modals/Settings/sections/LanguagesSection.tsx` reads/writes `site.settings.localization` through `useSiteSettingsController` (the same uniform settings source General/Publishing use). Per locale row: label + code, a "Default" badge on the default locale, a `Switch` for `published`, a `Select` for `fallback` ("Show primary content" / "Hide untranslated pages"), an `Input` for `pathPrefix` and one for `domain`, and a remove button (hidden on the default row). The default row's Published switch and Path prefix input are `disabled` — `resolveSiteLocales` forces the default locale's effective `published` to `true` and ignores its `pathPrefix`, so those controls would otherwise be silently-ignored writes.
+
+The first "Add language" seeds `defaultLocale` from the previously-implicit default (`getDefaultLocaleCode`) as an explicit, editable row alongside the new locale — before that, `localization` may be `undefined` entirely (an implicit single default locale).
+
+**There is currently no UI action to change which locale is the default** after that first seed — `defaultLocale` is set once and not re-editable through this panel. Changing it requires a direct settings-document edit.
+
+### Settings → General
+
+The `siteUrl` field (`src/admin/modals/Settings/sections/GeneralSection.tsx`) writes `settings.siteUrl`, with helper text noting it's required for hreflang tags and `sitemap.xml` entries.
+
+---
+
+## Forbidden patterns
+
+| Pattern | Use instead |
+|---|---|
+| Re-implementing slug fallback (`localizations?.[code]?.slug ?? primary`) inline at a new call site | `localizedRowSlug` / `localizedPageSlug` — a non-trim-checked inline copy can disagree with the router on an empty-string override (this exact bug was found and fixed across four call sites during Phase 1). |
+| Checking `localizations?.[code]?.slug !== undefined` (or similar) to decide "is this translated" for the hide rule | `hasLocaleTranslation` — the single definition of "translated," shared by routing and every bake path. |
+| Adding/removing/reordering nodes in a `LocaleContentOverride.tree` entry | Overrides only patch `props` on existing node ids. Structure changes require editing the primary tree. |
+| Writing `localizations_json` unconditionally (`input.localizations ?? null`) from a generic content-save path | Only write it when the caller explicitly passes `localizations`; omitting the field must leave stored translations untouched (see `updateDataRowDraftCells`). |
+| Assuming the default locale's rendered page carries no hreflang `<link>` tags | On a site with 2+ published locales and a `siteUrl` it DOES — the alternates are reciprocal and self-referencing (see "SEO" above). Only a single-language site omits them. |
+
+---
+
+## Known limitations
+
+These are correct-by-design gaps in Phase 1, not bugs — content still renders, but the localized output is incomplete in these specific spots:
+
+- **Loop-rendered collection content is not locale-threaded.** A loop (post list, related-items grid, etc.) rendered on a secondary-locale page currently emits each item's **primary-locale** cells and an **unprefixed** permalink — the loop prefetch (`server/publish/loopPrefetch.ts`) resolves rows against the default locale and `publishedDataRowToLoopItem` builds `/posts/<primary-slug>` rather than `/<basePath>/posts/<translated-slug>`. Only the page/row that owns the route is localized; its embedded collection listings are not. Threading the requesting locale into loop prefetch + permalink composition is a **Phase 1.x fast-follow**.
+- **No `<link rel="canonical">` is emitted yet.** For a `fallback: 'primary'` locale, the primary content is served at the localized URL verbatim, which is duplicate content across the primary and localized URLs. hreflang mitigates this, but an explicit per-page canonical is the stronger signal — see "Roadmap".
+
+## Roadmap (not built in this phase)
+
+Locale settings and the row override schema were deliberately shaped to not require breaking changes for these:
+
+- **Phase 2 — editor translation UI.** A locale switcher and override-editing surface in the Site/Content editors. Today `localizations` can only be set by direct API/DB writes; the canvas always edits primary content.
+- **Phase 3 — AI-assisted translation.** Populating `RowLocalizations` from the AI agent, using `sourceHash` for staleness detection.
+- **Phase 4 — domain-per-locale routing.** `LocaleConfig.domain` is already stored and shown in the Languages UI, but the router only resolves locale by path prefix; host-based resolution is unimplemented.
+- **`<link rel="canonical">`.** Not emitted yet. Most relevant for `fallback: 'primary'` locales, where the primary content is served at the localized URL (duplicate content) — a per-page canonical would point search engines at the authoritative URL. Loop locale-threading (see "Known limitations") is the related Phase 1.x item.
+
+---
+
+## Related
+
+- [docs/features/publisher.md](publisher.md) — the page-tree-to-HTML pipeline localization renders through; per-locale bake + artefact layout
+- [docs/features/site-shell.md](site-shell.md) — `SiteSettings` shape (`localization`, `siteUrl` fields)
+- [docs/features/content-storage.md](content-storage.md) — `data_rows` / `data_row_versions`, where `localizations_json` is stored
+- [docs/server.md](../server.md) — the public router chain, `GET /sitemap.xml`
+- [docs/reference/database-dialects.md](../reference/database-dialects.md) — migration `021_row_localizations` rules
+- Source-of-truth files:
+  - `src/core/page-tree/siteSettings.ts` — `LocaleConfig`, `LocalizationSettings`, `resolveSiteLocales`, `getDefaultLocaleCode`
+  - `src/core/page-tree/localizations.ts` — `RowLocalizations`, `parseRowLocalizations`
+  - `src/core/page-tree/localize.ts` — the resolution engine
+  - `server/publish/localeRouting.ts` — `resolveRequestLocale`
+  - `server/publish/publicRouter.ts` — locale-aware route resolution
+  - `server/publish/publishSite.ts`, `server/publish/bakeDataRows.ts`, `server/publish/publishRow.ts` — per-locale bake
+  - `src/core/publisher/hreflang.ts` — `buildPageAlternates`, `buildRowAlternates`
+  - `server/publish/sitemap.ts` — `buildSitemapXml`
+  - `server/handlers/cms/hole.ts`, `server/publish/holeRuntime.ts` — locale-aware Layer C
+  - `src/admin/modals/Settings/sections/LanguagesSection.tsx` — Languages settings UI
+- Gate tests:
+  - `src/__tests__/architecture/migration-parity.test.ts`, `src/__tests__/architecture/db-json-column-naming.test.ts`
+  - `src/core/page-tree/__tests__/localize.test.ts`, `src/core/page-tree/__tests__/siteSettings.localization.test.ts`
+  - `server/publish/__tests__/localeRouting.test.ts`, `server/publish/__tests__/sitemap.test.ts`
+  - `src/__tests__/server/publicRouterLocale.test.ts`, `src/__tests__/server/publishStaticArtefact.test.ts`, `src/__tests__/server/publishRowLocaleArtefacts.test.ts`
+  - `src/core/publisher/__tests__/hreflang.test.ts`
+  - `src/__tests__/server/holePlaceholder.test.ts`, `src/__tests__/server/holeRouteHandler.test.ts`

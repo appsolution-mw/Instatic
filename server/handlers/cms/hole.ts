@@ -5,11 +5,16 @@
  * IntersectionObserver to lazily fetch rendered fragments for `<instatic-hole>`
  * elements in published pages.
  *
- * The fragment endpoint (`/_instatic/hole/<nodeId>?v=<version>&u=<page-url>`) renders
- * a single node subtree from the latest published snapshot AT REQUEST TIME and
- * returns it as HTML. The originating page URL (`u`) seeds the route frame so
- * `route.query.*` bindings resolve, drives per-loop pagination, and is fed to
- * request-dependent loop sources via `ctx.request`.
+ * The fragment endpoint (`/_instatic/hole/<nodeId>?v=<version>&u=<page-url>&locale=<code>`)
+ * renders a single node subtree from the latest published snapshot AT REQUEST
+ * TIME and returns it as HTML. The originating page URL (`u`) seeds the route
+ * frame so `route.query.*` bindings resolve, drives per-loop pagination, and
+ * is fed to request-dependent loop sources via `ctx.request`. The optional
+ * `locale` param (stamped by the runtime from `data-instatic-locale`, itself
+ * only present on a non-default-locale render) is resolved against the
+ * published locale list and applies `localizePage` before rendering — an
+ * unknown/unpublished/missing code falls back to the default locale rather
+ * than erroring, matching `resolveRequestLocale`'s own fallback style.
  *
  * Two cache tiers (see `LoopEntitySource.requestDependent` / `perVisitor`):
  *   - SHARED hole — cached by Layer B keyed on `(nodeId, page-query, version)`.
@@ -41,6 +46,7 @@ import { registry } from '@core/module-engine'
 import { loopSourceRegistry } from '@core/loops/registry'
 import { renderNode, type RenderConfig, type RenderAccumulators } from '@core/publisher'
 import { buildPageFrame, buildRouteFrame, buildSiteFrame } from '@core/templates/contextFrames'
+import { localizePage, resolveSiteLocales } from '@core/page-tree'
 import { prefetchLoopData } from '../../publish/loopPrefetch'
 import { getOrRender } from '../../publish/renderCache'
 import { getPublishedNodeIndexForVersion } from '../../publish/publishedSnapshotCache'
@@ -123,6 +129,7 @@ async function renderHoleFragment(
   db: DbClient,
   pageUrl: URL,
   request: SourceRequestContext,
+  localeCode: string | undefined,
 ): Promise<string> {
   const route = buildRouteFrame(pageUrl.toString())
   const loopData = await prefetchLoopData(page, site, db, pageUrl, {
@@ -142,6 +149,10 @@ async function renderHoleFragment(
       route,
     },
     // No dynamicNodeIds: inside a hole endpoint we render the full subtree.
+    // Stamped so any NESTED hole placeholder inside this fragment (a dynamic
+    // node inside a dynamic subtree) still carries the right locale — absent
+    // for the default locale, matching the top-level page render.
+    localeCode,
   }
   const acc: RenderAccumulators = {
     cssMap: new Map(),
@@ -210,16 +221,36 @@ export async function handleHoleRequest(
       headers: { 'content-type': 'text/plain; charset=utf-8' },
     })
   }
-  const node = foundPage.nodes[nodeId]!
+  // Resolve the `?locale=` param against the published locale list. Mirrors
+  // `resolveRequestLocale`'s graceful-degradation style: an unknown,
+  // unpublished, or missing locale code falls back to the default locale
+  // rather than a 400 — a hole link surviving a locale being unpublished (or
+  // a stale/hand-crafted `?locale=`) should still render something instead of
+  // erroring, matching the router's own "unmatched → default" fallback. The
+  // stale sentinel above already handles the "content moved on" case via `?v=`.
+  const locales = resolveSiteLocales(snap.site.settings)
+  const requestedLocaleCode = url.searchParams.get('locale')
+  const locale =
+    (requestedLocaleCode
+      ? locales.find((l) => l.code === requestedLocaleCode && l.published)
+      : undefined) ?? locales.find((l) => l.isDefault)!
+
+  // `localizePage` patches node props by id and never changes the node id
+  // set, so `nodeId` (resolved from the UNTRANSLATED snapshot's nodeIndex)
+  // still keys into the localized page. Short-circuits to `foundPage` for
+  // the default locale (localizePage's own default-locale short-circuit).
+  const page = localizePage(foundPage, locale.code, locale.isDefault)
+  const node = page.nodes[nodeId]!
+  const localeCode = locale.isDefault ? undefined : locale.code
 
   // Reconstruct the originating page URL forwarded by the runtime (`u`). Falls
   // back to the page's own permalink when absent (older runtime / direct hit).
-  const pageUrlRaw = url.searchParams.get('u') ?? buildPageFrame(foundPage).permalink
+  const pageUrlRaw = url.searchParams.get('u') ?? buildPageFrame(page).permalink
   let pageUrl: URL
   try {
     pageUrl = new URL(pageUrlRaw, url.origin)
   } catch {
-    pageUrl = new URL(buildPageFrame(foundPage).permalink, url.origin)
+    pageUrl = new URL(buildPageFrame(page).permalink, url.origin)
   }
 
   const perVisitor = isPerVisitorHole(node)
@@ -236,7 +267,7 @@ export async function handleHoleRequest(
       slug: route.slug,
       cookies: parseCookies(req.headers.get('cookie')),
     }
-    const html = await renderHoleFragment(nodeId, foundPage, snap.site, ctx.db, pageUrl, request)
+    const html = await renderHoleFragment(nodeId, page, snap.site, ctx.db, pageUrl, request, localeCode)
     return new Response(html, {
       status: 200,
       headers: {
@@ -258,10 +289,13 @@ export async function handleHoleRequest(
   const cached = await getOrRender(
     {
       urlPath: `${HOLE_PATH_PREFIX}${nodeId}`,
-      queryString: `v=${currentVersion}&${normalizeQuery(pageUrl.searchParams)}`,
+      // `locale=` is only added for a non-default locale so the cache key
+      // for default-locale (or single-language site) requests is untouched —
+      // matches the zero-diff invariant at the cache-key level too.
+      queryString: `v=${currentVersion}&${localeCode ? `locale=${localeCode}&` : ''}${normalizeQuery(pageUrl.searchParams)}`,
     },
     async () => {
-      const html = await renderHoleFragment(nodeId, foundPage, snap.site, ctx.db, pageUrl, request)
+      const html = await renderHoleFragment(nodeId, page, snap.site, ctx.db, pageUrl, request, localeCode)
       return {
         body: html,
         headers: { 'content-type': 'text/html; charset=utf-8' },

@@ -3,7 +3,7 @@
  *
  * Covers the sections that live in the Settings modal after the Pages,
  * Viewports, and Conditions sections were moved to their dedicated controls
- * (site explorer / canvas context selector). Only General, Shortcuts,
+ * (site explorer / canvas context selector). General, Languages, Shortcuts,
  * Publishing, and Preferences remain — the catalog-driven Preferences and
  * Publishing sections carry the interactive surface worth asserting here.
  *

@@ -24,6 +24,7 @@
  */
 
 import { Type, type Static } from '@core/utils/typeboxHelpers'
+import { RowLocalizationsSchema } from '@core/page-tree'
 
 // ---------------------------------------------------------------------------
 // DataRowStatus
@@ -378,6 +379,8 @@ export const DataRowSchema = Type.Object({
    */
   scheduledPublishAt: Type.Union([Type.String(), Type.Null()]),
   deletedAt: Type.Union([Type.String(), Type.Null()]),
+  /** Per-locale translation overrides for this row's translatable content. */
+  localizations: Type.Optional(RowLocalizationsSchema),
 })
 
 export type DataRow = Static<typeof DataRowSchema>
@@ -451,6 +454,8 @@ const PublishedDataRowSchema = Type.Object({
   publishedAt: Type.String(),
   /** ISO datetime string from DB */
   createdAt: Type.String(),
+  /** Per-locale translation overrides frozen at publish time. */
+  localizations: Type.Optional(RowLocalizationsSchema),
 })
 
 export type PublishedDataRow = Static<typeof PublishedDataRowSchema>

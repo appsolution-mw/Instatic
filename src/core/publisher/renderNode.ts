@@ -226,9 +226,14 @@ function renderHolePlaceholder(
 
   const safeId = escapeHtml(node.id)
   const version = config.publishVersion ?? 0
+  // Non-default-locale render: stamp the locale code so the hole runtime
+  // forwards it back as `&locale=` on the fragment fetch. Absent for the
+  // default locale (config.localeCode is undefined there) — that is the
+  // single-language zero-diff invariant.
+  const localeAttr = config.localeCode ? ` data-instatic-locale="${escapeHtml(config.localeCode)}"` : ''
 
   return (
-    `<instatic-hole id="hole-${safeId}" data-instatic-hole="${safeId}" data-instatic-version="${version}" style="display:contents">` +
+    `<instatic-hole id="hole-${safeId}" data-instatic-hole="${safeId}" data-instatic-version="${version}"${localeAttr} style="display:contents">` +
     sanitized +
     `</instatic-hole>`
   )

@@ -183,6 +183,87 @@ describe('HOLE_RUNTIME_JS — runtime behaviour with mock IntersectionObserver',
     }
   })
 
+  it('appends &locale= to the fetch URL when data-instatic-locale is present', async () => {
+    document.body.innerHTML = `
+      <instatic-hole id="hole-f" data-instatic-hole="node-f" data-instatic-version="1" data-instatic-locale="de" style="display:contents"><div class="sk">f</div></instatic-hole>
+    `
+
+    const fetchedUrls: string[] = []
+    let capturedCallback: ((entries: IntersectionObserverEntry[]) => void) | null = null
+
+    const originalFetch = globalThis.fetch
+    const originalIO = globalThis.IntersectionObserver
+
+    ;(globalThis as Record<string, unknown>).fetch = (url: string) => {
+      fetchedUrls.push(url)
+      return Promise.resolve({ text: () => Promise.resolve('<span>de</span>') })
+    }
+    ;(globalThis as Record<string, unknown>).IntersectionObserver = class MockIO {
+      constructor(callback: (entries: IntersectionObserverEntry[]) => void) {
+        capturedCallback = callback
+      }
+      observe(_el: Element) {}
+      unobserve(_el: Element) {}
+      disconnect() {}
+      takeRecords() { return [] }
+    } as unknown as typeof IntersectionObserver
+
+    try {
+      runInstaticHoleRuntime()
+      const child = document.querySelector('#hole-f .sk')!
+      capturedCallback?.([{ isIntersecting: true, target: child } as IntersectionObserverEntry])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(fetchedUrls.length).toBeGreaterThanOrEqual(1)
+      expect(fetchedUrls[0]).toContain('node-f')
+      expect(fetchedUrls[0]).toContain('&locale=de')
+    } finally {
+      ;(globalThis as Record<string, unknown>).fetch = originalFetch
+      ;(globalThis as Record<string, unknown>).IntersectionObserver = originalIO
+      document.body.innerHTML = ''
+    }
+  })
+
+  it('omits &locale= when data-instatic-locale is absent (default-locale zero-diff)', async () => {
+    document.body.innerHTML = `
+      <instatic-hole id="hole-g" data-instatic-hole="node-g" data-instatic-version="1" style="display:contents"><div class="sk">g</div></instatic-hole>
+    `
+
+    const fetchedUrls: string[] = []
+    let capturedCallback: ((entries: IntersectionObserverEntry[]) => void) | null = null
+
+    const originalFetch = globalThis.fetch
+    const originalIO = globalThis.IntersectionObserver
+
+    ;(globalThis as Record<string, unknown>).fetch = (url: string) => {
+      fetchedUrls.push(url)
+      return Promise.resolve({ text: () => Promise.resolve('<span>x</span>') })
+    }
+    ;(globalThis as Record<string, unknown>).IntersectionObserver = class MockIO {
+      constructor(callback: (entries: IntersectionObserverEntry[]) => void) {
+        capturedCallback = callback
+      }
+      observe(_el: Element) {}
+      unobserve(_el: Element) {}
+      disconnect() {}
+      takeRecords() { return [] }
+    } as unknown as typeof IntersectionObserver
+
+    try {
+      runInstaticHoleRuntime()
+      const child = document.querySelector('#hole-g .sk')!
+      capturedCallback?.([{ isIntersecting: true, target: child } as IntersectionObserverEntry])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(fetchedUrls.length).toBeGreaterThanOrEqual(1)
+      expect(fetchedUrls[0]).not.toContain('locale=')
+    } finally {
+      ;(globalThis as Record<string, unknown>).fetch = originalFetch
+      ;(globalThis as Record<string, unknown>).IntersectionObserver = originalIO
+      document.body.innerHTML = ''
+    }
+  })
+
   it('does NOT fetch when the observed child is not intersecting', () => {
     document.body.innerHTML = `
       <instatic-hole id="hole-d" data-instatic-hole="node-d" data-instatic-version="1" style="display:contents"><div class="sk">d</div></instatic-hole>

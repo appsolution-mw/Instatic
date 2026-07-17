@@ -26,12 +26,33 @@ import { MediaStorageUploadPlanSchema } from '@core/plugin-sdk'
 import { requestFromWorker } from './workerPool'
 import { describeWorkerError, workerCallError } from './workerErrors'
 
-async function runMediaAdapterCallInWorker(
+export type MediaAdapterMethod =
+  | 'beginWrite'
+  | 'finalizeWrite'
+  | 'abortWrite'
+  | 'delete'
+  | 'getReadUrl'
+  | 'verify'
+
+/**
+ * Routes one adapter method call to the plugin's VM and returns its raw
+ * result. `buildAdapterShim` takes this as an injectable seam so callers
+ * (and tests) can substitute a dispatcher without going through the worker
+ * transport — the default is the real single-round-trip worker call.
+ */
+export type MediaAdapterCallDispatcher = (
   pluginId: string,
   adapterId: string,
-  method: 'beginWrite' | 'finalizeWrite' | 'abortWrite' | 'delete' | 'getReadUrl' | 'verify',
+  method: MediaAdapterMethod,
   args: unknown[],
-): Promise<unknown> {
+) => Promise<unknown>
+
+const runMediaAdapterCallInWorker: MediaAdapterCallDispatcher = async (
+  pluginId,
+  adapterId,
+  method,
+  args,
+): Promise<unknown> => {
   const result = await requestFromWorker(
     pluginId,
     {
@@ -99,20 +120,23 @@ function parsePluginUploadPlan(
  * registration time; the actual logic lives inside the QuickJS sandbox
  * and round-trips here for each invocation.
  */
-export function buildAdapterShim(args: {
-  pluginId: string
-  adapterId: string
-  label: string
-  roles: ReadonlyArray<MediaAssetRole>
-  servingMode: MediaStorageServingMode
-  hasGetReadUrl: boolean
-  hasReadStream: boolean
-  cspOrigins?: ReadonlyArray<{ directive: 'img-src' | 'media-src' | 'connect-src'; origin: string }>
-}): MediaStorageAdapter {
+export function buildAdapterShim(
+  args: {
+    pluginId: string
+    adapterId: string
+    label: string
+    roles: ReadonlyArray<MediaAssetRole>
+    servingMode: MediaStorageServingMode
+    hasGetReadUrl: boolean
+    hasReadStream: boolean
+    cspOrigins?: ReadonlyArray<{ directive: 'img-src' | 'media-src' | 'connect-src'; origin: string }>
+  },
+  dispatch: MediaAdapterCallDispatcher = runMediaAdapterCallInWorker,
+): MediaStorageAdapter {
   const call = (
-    method: 'beginWrite' | 'finalizeWrite' | 'abortWrite' | 'delete' | 'getReadUrl' | 'verify',
+    method: MediaAdapterMethod,
     methodArgs: unknown[],
-  ): Promise<unknown> => runMediaAdapterCallInWorker(args.pluginId, args.adapterId, method, methodArgs)
+  ): Promise<unknown> => dispatch(args.pluginId, args.adapterId, method, methodArgs)
   const shim: MediaStorageAdapter = {
     id: args.adapterId,
     label: args.label,

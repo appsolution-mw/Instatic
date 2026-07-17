@@ -22,7 +22,7 @@
  *   getDraftPublishStatus     — compare draft vs published state for the UI
  */
 import { createHash } from 'node:crypto'
-import type { SiteDocument } from '@core/page-tree'
+import type { RowLocalizations, SiteDocument } from '@core/page-tree'
 import type { PublishedPageRuntimeAssets } from '@core/site-runtime'
 import type { PublishedRuntimePackageImportmap } from '@core/publisher'
 import type { DbClient } from '../db/client'
@@ -85,6 +85,13 @@ export interface PublishedPageVersionWrite {
   versionNumber: number
   runtimeAssets: PublishedPageRuntimeAssets | null
   runtimeFiles: BuiltRuntimeAssetFile[]
+  /**
+   * Frozen into `data_row_versions.localizations_json` so all locales publish
+   * atomically with the page. The page's translations are also embedded in
+   * the published `site_json` document — see `getDraftSiteDocument` — so
+   * this column is a consistency freeze, not the read path for pages.
+   */
+  localizations: RowLocalizations | null
 }
 
 export interface PersistSitePublishInput {
@@ -246,7 +253,7 @@ export async function persistSitePublish(
     for (const page of input.pages) {
       await tx`
         insert into data_row_versions
-          (id, row_id, version_number, cells_json, slug, site_snapshot_id, runtime_assets_json, published_by_user_id)
+          (id, row_id, version_number, cells_json, slug, site_snapshot_id, runtime_assets_json, published_by_user_id, localizations_json)
         values (
           ${page.versionId},
           ${page.pageId},
@@ -255,7 +262,8 @@ export async function persistSitePublish(
           ${page.slug},
           ${input.siteSnapshotId},
           ${page.runtimeAssets},
-          ${input.publishedByUserId}
+          ${input.publishedByUserId},
+          ${page.localizations}
         )
       `
       await savePublishedRuntimeAssets(tx, page.versionId, page.runtimeFiles)

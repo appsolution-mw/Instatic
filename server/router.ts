@@ -83,6 +83,7 @@ const routes: readonly RouteHandler[] = [
   tryServeRuntimePackageNamespace,
   tryServeSiteCssNamespace,
   tryServeMediaRedirect,
+  tryServeSitemap,
   tryServeStaticAsset,
   tryServeUpload,
   tryServeAdminApp,
@@ -345,6 +346,27 @@ async function tryServeMediaRedirect(
       'referrer-policy': 'no-referrer',
     },
   })
+}
+
+/**
+ * Serve the sitemap baked to disk by the full publish (`buildSitemapXml` in
+ * `server/publish/sitemap.ts`, written via `writeStaticAsset` under
+ * `publishSite.ts`). Reads through the same `current` slot symlink as every
+ * other Layer A artefact. 404s when no site has ever published with
+ * `settings.siteUrl` set — the bake is opt-in, not unconditional. Note: an
+ * INCREMENTAL row publish does not refresh this file; it only refreshes on
+ * the next full publish (see the sitemap bake comment in `publishSite.ts`).
+ */
+async function tryServeSitemap(
+  req: Request,
+  runtime: ServerRuntime,
+  _url: URL,
+  pathname: string,
+): Promise<Response | null> {
+  if (req.method !== 'GET' || pathname !== '/sitemap.xml') return null
+  const bytes = runtime.uploadsDir ? await readStaticAsset(runtime.uploadsDir, pathname) : null
+  if (!bytes) return new Response('Not found', { status: 404 })
+  return binaryResponse(bytes, { headers: { 'content-type': 'application/xml; charset=utf-8' } })
 }
 
 /**
