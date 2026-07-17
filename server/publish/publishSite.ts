@@ -50,6 +50,7 @@ import {
 } from './staticArtefact'
 import { buildPublishedSiteCssBundle } from './siteCssBundle'
 import { bakePublishedDataRowArtefacts } from './bakeDataRows'
+import { buildSitemapXml } from './sitemap'
 import { bumpPublishVersion, getPublishVersion, withPublishLock } from './publishState'
 
 interface PublishResult {
@@ -314,6 +315,31 @@ async function publishDraftSiteLocked(
       // ALL row routes would fall to the live renderer after a full publish.
       const rowBake = await bakePublishedDataRowArtefacts(db, slotDir, nextPublishVersion)
       for (const cssBundle of rowBake.cssBundles) collectCssFiles(cssBundle)
+
+      // sitemap.xml — baked only when `settings.siteUrl` is set (an absolute
+      // origin is required to build absolute <loc> URLs). Reuses the page
+      // list this bake already built (minus template pages, which are never
+      // real routes) and the row list `bakePublishedDataRowArtefacts` just
+      // collected, so no extra DB round trip. Trade-off: an INCREMENTAL row
+      // publish (`publishRow.ts`) does not refresh this file — it only
+      // refreshes on the next full publish.
+      if (publishedSite.settings.siteUrl) {
+        try {
+          const xml = buildSitemapXml({
+            siteUrl: publishedSite.settings.siteUrl,
+            locales,
+            pages: publishedSite.pages.filter((page) => !isTemplatePage(page)),
+            rows: rowBake.rows,
+          })
+          await writeStaticAsset(slotDir, '/sitemap.xml', encoder.encode(xml))
+        } catch (err) {
+          // The inactive slot starts empty (`prepareInactiveSlot` wipes it),
+          // so a failure here does not block the swap — it just leaves this
+          // publish's slot without a `/sitemap.xml` until the next one
+          // succeeds. One bad sitemap build never aborts the whole publish.
+          console.error('[publish:site] failed to bake sitemap.xml:', err)
+        }
+      }
 
       for (const [publicPath, bytes] of assetsByPath) {
         await writeStaticAsset(slotDir, publicPath, bytes)

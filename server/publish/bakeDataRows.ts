@@ -40,6 +40,7 @@ import { renderPublishedDataRowTemplate } from './publicRenderer'
 import { applyPublishedHtmlPipeline } from './publishedHtmlPipeline'
 import { writeArtefact } from './staticArtefact'
 import { getLatestSnapshotForVersion } from './publishedSnapshotCache'
+import type { SitemapRowInput } from './sitemap'
 
 interface DataRowBakeResult {
   /** Routes successfully baked into the slot. */
@@ -50,6 +51,13 @@ interface DataRowBakeResult {
    * carry a merged-page `userStyles` hash no raw page bundle produces.
    */
   cssBundles: SiteCssBundle[]
+  /**
+   * One entry per routable row (routeBase + primary slug + localizations),
+   * regardless of which locale artefacts actually baked — `buildSitemapXml`
+   * re-derives the per-locale hide-rule itself. The sitemap bake in
+   * `publishSite.ts` reuses this instead of re-querying every row.
+   */
+  rows: SitemapRowInput[]
 }
 
 function publicRowPath(routeBase: string, slug: string): string {
@@ -72,7 +80,7 @@ export async function bakePublishedDataRowArtefacts(
   slotDir: string,
   publishVersion: number,
 ): Promise<DataRowBakeResult> {
-  const result: DataRowBakeResult = { baked: 0, cssBundles: [] }
+  const result: DataRowBakeResult = { baked: 0, cssBundles: [], rows: [] }
 
   const routes = await listPublishedRowRoutes(db)
   if (routes.length === 0) return result
@@ -113,6 +121,11 @@ export async function bakePublishedDataRowArtefacts(
       continue
     }
     if (!row) continue
+
+    // Every routable row feeds the sitemap bake, regardless of which
+    // locale(s) it ends up baking below — `buildSitemapXml` re-applies the
+    // hide-rule per locale from `localizations` itself.
+    result.rows.push({ routeBase: route.tableRouteBase, slug: row.slug, localizations: row.localizations })
 
     for (const locale of publishedLocales) {
       // `fallback: 'hide'` policy: a secondary locale with no translation

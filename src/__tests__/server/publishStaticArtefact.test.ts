@@ -493,7 +493,7 @@ describe('publishDraftSite — per-locale bake', () => {
   }
 
   /** Fake DB serving one draft site: the given pages + `settings.localization`. */
-  function buildLocaleFakeDb(pages: Page[]) {
+  function buildLocaleFakeDb(pages: Page[], siteUrl?: string) {
     return createFakeDb(async (sql: string, params: unknown[]): Promise<DbResult> => {
       const s = sql.replace(/\s+/g, ' ').trim().toLowerCase()
 
@@ -517,6 +517,7 @@ describe('publishDraftSite — per-locale bake', () => {
                   metaTitle: 'Test Site',
                   shortcuts: {},
                   localization,
+                  ...(siteUrl ? { siteUrl } : {}),
                 },
                 runtime: {
                   dependencyLock: { version: 1, packages: {}, updatedAt: 0 },
@@ -651,6 +652,47 @@ describe('publishDraftSite — per-locale bake', () => {
     expect(await readArtefact(uploadsDir, '/fr/ueber-uns')).toBeNull()
     expect(await readArtefact(uploadsDir, '/fr/about')).toBeNull()
     expect(await readArtefact(uploadsDir, '/fr/404')).toContain('Not found DE')
+
+    // No `settings.siteUrl` → no sitemap is baked at all.
+    expect(await readStaticAsset(uploadsDir, '/sitemap.xml')).toBeNull()
+  })
+
+  it('bakes /sitemap.xml with one <url> per published page × locale, hreflang alternates, and skips the notFound template when siteUrl is set', async () => {
+    const home = localizedTextPage('page_home', 'index', 'Home DE')
+    const about = localizedTextPage('page_about', 'ueber-uns', 'About DE', { en: { slug: 'about' } })
+    const nf = notFoundPage('Not found DE')
+
+    const db = buildLocaleFakeDb([home, about, nf], 'https://example.com')
+    const { publishDraftSite } = await import('../../../server/publish/publishSite')
+    const result = await publishDraftSite(db, 'user-1', uploadsDir)
+    expect(result.publishedPages).toBe(3)
+
+    const bytes = await readStaticAsset(uploadsDir, '/sitemap.xml')
+    expect(bytes).not.toBeNull()
+    const xml = new TextDecoder().decode(bytes!)
+
+    expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true)
+    expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">')
+
+    // Default locale (de) — unprefixed.
+    expect(xml).toContain('<loc>https://example.com/</loc>')
+    expect(xml).toContain('<loc>https://example.com/ueber-uns</loc>')
+
+    // Secondary locale "en" — fallback "primary": home still gets a URL at
+    // the locale-prefixed root; "about" gets its translated slug.
+    expect(xml).toContain('<loc>https://example.com/en/</loc>')
+    expect(xml).toContain('<loc>https://example.com/en/about</loc>')
+
+    // Secondary locale "fr" — fallback "hide", neither page translated → no
+    // fr URL at all for either page.
+    expect(xml).not.toContain('/fr/')
+
+    // The notFound template page is never a real route — not in the sitemap.
+    expect(xml).not.toContain('not-found')
+
+    // hreflang alternates attached (3 published locales).
+    expect(xml).toContain('hreflang="x-default"')
+    expect(xml).toContain('<xhtml:link rel="alternate" hreflang="en" href="https://example.com/en/about"/>')
   })
 })
 
