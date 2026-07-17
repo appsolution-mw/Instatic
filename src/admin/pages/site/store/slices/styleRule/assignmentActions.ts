@@ -9,6 +9,7 @@
  */
 
 import type { SiteSliceHelpers } from '../site/types'
+import { activeSecondaryLocale, toastStructureBlocked } from '../site/localeGate'
 import type { StyleRuleSlice } from './types'
 import { findNodeWithClassIds, mutateNodeClassIds } from './helpers'
 
@@ -22,6 +23,20 @@ type AssignmentActions = Pick<
 >
 
 export function createAssignmentActions({ get, mutateSiteState }: SiteSliceHelpers): AssignmentActions {
+  /**
+   * The single write path for every assignment action. Class assignment edits
+   * the primary `node.classIds` — a styling/structural change, so it is blocked
+   * in secondary-locale mode exactly like the `mutateActiveTree*` mutations
+   * (one gate here instead of a copy per action).
+   */
+  const mutateClassAssignment: SiteSliceHelpers['mutateSiteState'] = (fn) => {
+    if (activeSecondaryLocale(get()) !== null) {
+      toastStructureBlocked()
+      return false
+    }
+    return mutateSiteState(fn)
+  }
+
   return {
     addNodeClass(nodeId, classId) {
       const { site } = get()
@@ -42,7 +57,7 @@ export function createAssignmentActions({ get, mutateSiteState }: SiteSliceHelpe
         return
       }
 
-      mutateSiteState((state) => {
+      mutateClassAssignment((state) => {
         const mutated = mutateNodeClassIds(state, nodeId, (classIds) => {
           if (!classIds.includes(classId)) classIds.push(classId)
         })
@@ -71,7 +86,7 @@ export function createAssignmentActions({ get, mutateSiteState }: SiteSliceHelpe
       })
       if (toAdd.length === 0) return
 
-      mutateSiteState((state) => {
+      mutateClassAssignment((state) => {
         const mutated = mutateNodeClassIds(state, nodeId, (existing) => {
           for (const id of toAdd) {
             if (!existing.includes(id)) existing.push(id)
@@ -86,7 +101,7 @@ export function createAssignmentActions({ get, mutateSiteState }: SiteSliceHelpe
       const node = findNodeWithClassIds(site, nodeId)
       if (!node?.classIds?.includes(classId)) return
 
-      mutateSiteState((state) => {
+      mutateClassAssignment((state) => {
         const mutated = mutateNodeClassIds(state, nodeId, (classIds) => {
           const idx = classIds.indexOf(classId)
           if (idx >= 0) classIds.splice(idx, 1)
@@ -104,7 +119,7 @@ export function createAssignmentActions({ get, mutateSiteState }: SiteSliceHelpe
       const classIds = node?.classIds
       if (!classIds || classIds.length <= Math.max(fromIndex, toIndex)) return
 
-      mutateSiteState((state) => {
+      mutateClassAssignment((state) => {
         let moved = false
         const mutated = mutateNodeClassIds(state, nodeId, (arr) => {
           if (arr.length <= Math.max(fromIndex, toIndex)) return
@@ -128,7 +143,7 @@ export function createAssignmentActions({ get, mutateSiteState }: SiteSliceHelpe
       // No-op at array boundaries — Guideline #242
       if (newIdx < 0 || newIdx >= classIds.length) return
 
-      mutateSiteState((state) => {
+      mutateClassAssignment((state) => {
         let moved = false
         const mutated = mutateNodeClassIds(state, nodeId, (arr) => {
           const i = arr.indexOf(classId)

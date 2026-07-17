@@ -91,7 +91,11 @@ const EXEMPT = new Set<string>([
  * shorter; the goal is an empty object.
  */
 const GRANDFATHERED: Record<string, number> = {
-  'src/admin/pages/site/store/slices/visualComponentsSlice.ts': 715,
+  // Ratcheted 715 → 721: `convertNodeToComponent` gained the secondary-locale
+  // structural gate (its `mutateSiteState` commit is ungated, so componentizing
+  // in translation mode would reshape the primary tree). A 2-line correctness
+  // guard that must live at this call site — not extractable.
+  'src/admin/pages/site/store/slices/visualComponentsSlice.ts': 721,
   // server/repositories/media.ts graduated: the row ↔ asset mapping unit was
   // extracted into server/repositories/mediaAssetMapping.ts, dropping media.ts
   // to 583 lines — under CEILING, so it's now held by the normal ceiling rule.

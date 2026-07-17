@@ -365,6 +365,18 @@ Why this matters: page trees and VC trees both have shape `NodeTree<TNode>`. The
 
 See [docs/reference/page-tree.md](reference/page-tree.md) for the `NodeTree` type and the mutation cookbook.
 
+### Secondary-locale editing
+
+`canvasSlice.activeLocale: string | null` selects the editing locale — `null` means the primary (default) locale, a validated secondary code means translation mode. `setActiveLocale(code)` validates against `resolveSiteLocales(site.settings)`; `null`, the default code, and unknown codes all collapse to `null`. The `LocaleSwitcher` canvas-chrome pill (`src/admin/pages/site/canvas/LocaleSwitcher.tsx`) drives it, and it is reset to `null` on site load and on entering a Visual Component document (VCs are not localized).
+
+Secondary-locale mode is enforced entirely in the helpers seam (`src/admin/pages/site/store/slices/site/localeGate.ts`), so the 11 tree-mutation one-liners stay locale-naive:
+
+- **Structural edits are blocked.** `mutateActiveTree` / `mutateActiveTreeAndSite` short-circuit with a warning toast when a secondary locale is active — insert, delete, move, duplicate, wrap, rename, breakpoint overrides, lock/hide, inline styles, dynamic bindings all `return false`. Node↔class assignment is gated the same way through `mutateClassAssignment`.
+- **Translatable prop writes are redirected.** `updateNodeProps` delegates to `mutateNodeProps` (built by `buildMutateNodeProps`), which lands text-like prop values in `page.localizations[locale].tree[nodeId][prop]` instead of `node.props`. A patch touching any non-translatable prop is blocked wholesale. The first write that creates a locale entry stamps `sourceHash` (see localization doc).
+- **Reads use the effective value.** `effectiveNodePropValue` returns the override when present, else the primary prop — inline editing seeds and commits against it so a translated node is edited from its translation, not the primary copy.
+
+The canvas renders the overlay: `selectActiveCanvasPage` applies `localizePage(page, locale, false)` in secondary mode (single-slot memo keyed on primary-page identity + locale), and `NodeRenderer` stamps `data-locale-untranslated="true"` on nodes with a translatable surface but no override yet (achromatic opacity tint from `EditorChromeInjector`). Per-locale slug + SEO are edited in `LocalizePageDialog` (`src/admin/shared/dialogs/LocalizePageDialog/`, opened from the Site Explorer page context menu), a "Reset translation override" node context-menu item calls `resetNodeLocaleOverride`, and the Site Explorer shows per-page translation-status chips (Untranslated / Outdated / none). Full model: [docs/features/localization.md](features/localization.md).
+
 ### Selectors and subscriptions
 
 Components subscribe to the store via `useEditorStore(selector)`. `subscribeWithSelector` keeps re-renders narrow:

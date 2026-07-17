@@ -12,6 +12,7 @@
  * definitions in sync.
  */
 import { Type, type Static } from '@core/utils/typeboxHelpers'
+import { RowLocalizationsSchema } from '@core/page-tree'
 
 export const TableCreateBodySchema = Type.Object({
   name: Type.String(),
@@ -36,6 +37,13 @@ export const TablePatchBodySchema = Type.Partial(Type.Object({
 
 export const RowUpsertBodySchema = Type.Object({
   cells: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  /**
+   * Per-locale translation overrides. Optional with omit-means-untouched
+   * semantics: absent leaves the row's stored `localizations` unchanged;
+   * present (including `{}`) overwrites it. The Content workspace's per-locale
+   * editor threads this so cell / slug / SEO translations round-trip on save.
+   */
+  localizations: Type.Optional(RowLocalizationsSchema),
 })
 
 export const RowStatusBodySchema = Type.Object({

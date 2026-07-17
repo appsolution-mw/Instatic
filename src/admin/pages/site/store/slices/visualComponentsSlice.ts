@@ -26,6 +26,7 @@ import {
   wouldCreateCycle,
 } from '@core/visualComponents'
 import { buildSiteHelpers } from './site/helpers'
+import { activeSecondaryLocale, toastStructureBlocked } from './site/localeGate'
 import { syncAllVCRefSlotInstances, allTreeNodeMaps } from './vcSlotReconcile'
 import {
   VisualComponentNameError,
@@ -551,9 +552,14 @@ export const createVisualComponentsSlice: EditorStoreSliceCreator<VisualComponen
   },
 
   convertNodeToComponent(nodeId, name) {
-    const { activeDocument, activePageId, site } = get()
+    const state = get()
+    const { activeDocument, activePageId, site } = state
 
     if (!site) throw new Error('[visualComponentsSlice] Site document is not initialized')
+
+    // Componentizing reshapes the active page tree (its `mutateSiteState` commit
+    // is ungated) — a structural edit blocked in secondary-locale mode.
+    if (activeSecondaryLocale(state) !== null) { toastStructureBlocked(); return '' }
 
     // 1. Pre-validate name (mirrors renameVisualComponent pattern)
     const nameValidation = validateComponentName(name, site.visualComponents ?? [])

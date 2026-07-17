@@ -16,8 +16,10 @@ Instatic renders one page tree per page — there is no per-locale copy of the t
 - A `fallback: 'hide'` secondary locale 404s any page/row it has no translation entry for; `fallback: 'primary'` serves the primary content at the localized URL instead.
 - A full publish bakes Layer A artefacts **once per published locale** under `current/<basePath>/...` (default locale unprefixed at the root); `sitemap.xml` is baked once, when `siteUrl` is set, with `<xhtml:link>` hreflang alternates.
 - Layer C hole fragments carry the requesting locale via `data-instatic-locale` → `&locale=` on the fetch URL; omitted entirely for the default locale (zero-diff invariant).
+- Editor translation UI is built: a canvas locale switcher, secondary-locale overlay rendering + write redirection, per-node override reset, a per-locale slug/SEO dialog, Site Explorer status badges (Site editor), and a per-entry locale editor with per-row status chips in the entry list (Content workspace). Structural edits (paste, componentize, whole-site import) and the AI agent's write tools are gated in translation mode, and the in-editor preview renders the localized page. See "Editor translation model" and "Admin UI".
+- Translation status is registry-free core: `isTranslatableProp` / `isTranslatableDataField` decide what translates; `translatableSourceHash` / `translatableRowSourceHash` stamp a primary-content fingerprint; `translationStatusFor` derives `missing` / `current` / `outdated`. Source of truth: `src/core/page-tree/translationStatus.ts`.
 - Admin UI: Settings → Languages (`src/admin/modals/Settings/sections/LanguagesSection.tsx`) manages `localization.locales`; Settings → General has the `siteUrl` field.
-- Not yet built: changing the default locale via UI, domain routing, editor-side translation UI, AI-assisted translation. See "Roadmap".
+- Not yet built: changing the default locale via UI, domain routing, AI-assisted translation. See "Roadmap".
 
 ---
 
@@ -93,7 +95,7 @@ export type RowLocalizations = Record<string, LocaleContentOverride>  // keyed b
 
 ## The resolution engine — `src/core/page-tree/localize.ts`
 
-One module resolves locale content everywhere — the editor canvas (future), the publisher, the router, and the bake paths all import from it, so fallback semantics can never drift between surfaces.
+One module resolves locale content everywhere — the editor canvas overlay, the publisher, the router, and the bake paths all import from it, so fallback semantics can never drift between surfaces.
 
 | Function | Contract |
 |---|---|
@@ -194,6 +196,17 @@ Both are pure functions (no I/O). Rules, shared by both:
 
 Row-rendered pages (`renderPublishedDataRowTemplate`) get the same `<link rel="alternate">` treatment via `buildRowAlternates` — a published data row at `/en/posts/hello-world` emits hreflang alternates exactly like a page route does.
 
+### Visitor-facing language navigation — `base.locale-switcher`
+
+The `base.locale-switcher` module (`src/modules/base/locale-switcher/`) is the on-page language switcher a visitor clicks to read the current page in another language. It is the visitor-facing counterpart of the editor's canvas locale switcher — different surface, different concern.
+
+- **Caller-resolved data, pure render.** The module reads NOTHING from site settings itself. `buildLocaleNav` (`src/core/publisher/localeNav.ts`) is a pure builder the **server renderer** calls once per render pass — from `renderMergedTemplate` in `server/publish/publicRenderer.ts` — producing `{ current, items: [{ code, label, href, isCurrent }] }`. The result threads through `PublishPageOptions.localeNav` → `RenderConfig.localeNav`, and `renderNode.ts` injects it as `props._resolvedLocaleNav` (the same injection pattern as `_resolvedMediaByKey` / `_resolvedAutoSizes`) for the module's pure `render()` to turn into markup.
+- **Composed from the PRIMARY page/row, never the walked tree.** On a secondary-locale render the page handed to `publishPage` is the **overlaid** document — `localizePage` has already rewritten its `slug` — and on a template render it is the merged template tree. Building URLs from either points the default-locale link at the translated slug (a 404). `buildLocaleNav` therefore takes an explicit target: `{ kind: 'page', page: primaryPage }`, `{ kind: 'row', routeBase, slug, localizations }` (rows mirror `rowAlternateHref` minus the origin), or `{ kind: 'roots' }` (every locale links its root — used for the 404 template).
+- **Relative hrefs, not absolute.** Unlike hreflang metadata (a cross-host SEO signal that needs a full `siteUrl` origin), the switcher is same-host visitor navigation, so each href is `locale.basePath + <path>` — correct with or without a configured `siteUrl`. `index` collapses to the locale root; per-locale slugs come from `localizedPageSlug` / `localizedRowSlug`. Content hidden in a secondary locale (`fallback: 'hide'` + no `hasLocaleTranslation`) links that **locale's root** rather than a per-item URL the router would 404 on, mirroring the hide-rule in `buildPageAlternates`.
+- **Clean HTML, zero JS.** `render()` emits `<nav aria-label="Languages">` with one `<a href hreflang lang>` per locale. The current locale renders as a non-link `<span aria-current="true" lang>` (you are already on it). No `<select>` variant exists — a select needs inline JS to navigate on change, which violates the clean-HTML / no-runtime / CSP contract, so links are the only correct no-JS form. There are no authored props.
+- **Empty when there's nothing to switch.** `buildLocaleNav` returns `undefined` (and `render()` emits an empty string) when fewer than two locales are published; the module also renders nothing on surfaces that don't thread `localeNav` (e.g. the agent read surface). The editor's preview overlay, the Content-workspace entry preview, and the Layer C hole-fragment endpoint (`server/handlers/cms/hole.ts`, from the untranslated `foundPage`; template-page holes use the `roots` target since they carry no entry context) all DO thread it; the canvas editor component resolves the same data from the editor store, showing a placeholder strip in the single-locale case so the node stays selectable.
+- Covered by `src/__tests__/publisher/localeSwitcherRender.test.ts` (builder + injection + markup) plus the wiring regressions in `src/__tests__/server/publicRendering.test.ts` (secondary render links the default locale at the primary slug) and `src/__tests__/server/holeRouteHandler.test.ts` (same guarantee inside a fetched hole fragment).
+
 ### `sitemap.xml` — `server/publish/sitemap.ts`
 
 ```ts
@@ -224,6 +237,35 @@ The shared-hole Layer B cache key includes `locale=<code>` **only for a non-defa
 
 ---
 
+## Translation status core
+
+Registry-free, predicate-injected — `@core/page-tree` never imports `@core/module-engine`. Source of truth: `src/core/page-tree/translationStatus.ts`.
+
+### What is translatable
+
+| Predicate | Surface | Rule |
+|---|---|---|
+| `isTranslatableProp(definition, propKey)` (`src/core/module-engine/translatableProp.ts`) | Site-editor node props | `true` iff `propKey === definition.inlineTextEdit?.prop` OR the Properties control type is text-like (`text` / `textarea` / `richtext`). Excludes `select` / `toggle` / `number` / `color` / `url` / `image` / `media` / `svg` / `dataTable` / `group`. Tolerates `undefined` (a node of an uninstalled module contributes nothing). |
+| `isTranslatableDataField(field)` (`src/core/data/fields.ts`) | Content-workspace CMS cells | The DATA-field twin: `text` / `longText` / `richText` translate; every other field type does not. |
+
+### Source hash and status
+
+- `translatableSourceHash(page, isTranslatable)` and `translatableRowSourceHash(cells, slug, isTranslatableField)` fingerprint the **primary** content at translation time. Both build a canonical, key-sorted JSON of only the string-valued translatable surface (node props / cells) plus slug + title, then FNV-1a-hash it via one shared private `fnv1aHex` (never duplicated) — 16 lowercase hex chars, identical in browser and Bun (no `node:crypto`). Structural edits (reorder, move, wrap, class/style changes, non-translatable prop changes) never change the hash.
+- The hash is stamped into `override.sourceHash` the first time any write **creates** a locale entry — from tree-prop writes (`stampLocaleSourceHash` in `localeGate.ts`), slug/SEO writes (`updateLocaleSlug` / `updateLocaleSeo`), and Content-workspace cell writes — always from the primary surface with the **persisted** slug (`slugFromTitle(...)`, not the raw editor box). Stamping is idempotent (guards `sourceHash === undefined`), so a later slug-only edit never overwrites a tree-write hash.
+- `translationStatusFor(page, localeCode, isTranslatable)` → `missing` (no entry at all — `!hasLocaleTranslation`), `current` (`override.sourceHash === translatableSourceHash(...)`), else `outdated` (entry present but hash absent or stale → the primary copy changed since translation).
+
+## Editor translation model — Site editor canvas
+
+The Site editor's secondary-locale editing mode lives in the store's helpers seam (`src/admin/pages/site/store/slices/site/localeGate.ts`); the 11 tree-mutation actions stay locale-naive. Full store/canvas mechanics: [docs/editor.md](../editor.md) → "Secondary-locale editing". The user-facing behaviour:
+
+- **`activeLocale`** (`canvasSlice`, `null` = primary) is set by the `LocaleSwitcher` canvas-chrome pill (`src/admin/pages/site/canvas/LocaleSwitcher.tsx`), hidden unless `resolveSiteLocales(...).length >= 2`. Unpublished locales are listed (flagged "Not published") so you can author before publishing. Selecting a Visual Component document resets `activeLocale` to `null`.
+- **Overlay rendering.** `selectActiveCanvasPage` applies `localizePage(page, locale, false)` in secondary mode (single-slot memo keyed on primary-page identity + locale), so the canvas shows the translated copy. Nodes with a translatable surface but no override yet get `data-locale-untranslated="true"` and an achromatic opacity tint (`EditorChromeInjector`).
+- **Write redirection + gating.** Translatable prop writes land in `page.localizations[locale].tree[nodeId][prop]` (primary `node.props` untouched); structural edits and node↔class assignment are blocked with a warning toast. Inline text editing seeds and commits against `effectiveNodePropValue` (override if present, else primary), so a translated node is edited from its translation.
+- **Per-locale slug + SEO.** `LocalizePageDialog` (`src/admin/shared/dialogs/LocalizePageDialog/`, opened from the Site Explorer page context menu when a secondary locale is active) edits the localized slug (empty = inherit, primary shown as placeholder) and SEO title/description; the primary title is shown disabled. Duplicate localized slugs are caught inline by `localizedPageSlugDuplicateError` (`src/core/page-tree/slugs.ts`) against every other page's **effective** slug in the locale.
+- **Per-node reset.** A "Reset translation override" item in the node context menu (`LayerNodeContextMenu.tsx`) calls `resetNodeLocaleOverride(nodeId)` — visible only when the active secondary locale has a real override on a single selected node.
+- **Status badges.** In secondary mode each Site Explorer **page** row shows a chip: `missing` → neutral "Untranslated", `outdated` → warning-toned "Outdated", `current` → nothing. Templates are skipped. The status text is threaded into the row's accessible name (`"Open page X — not translated into Deutsch"`), and the chip is `aria-hidden` presentational. Selectors: `selectPageTranslationStatus` / `selectActiveSecondaryLocaleLabel` (`store.ts`).
+- **History + persistence.** Overrides live on the page inside `site`, so undo/redo and dirty tracking ride the same patches as every other edit; the editor save path persists `page.localizations` through `PUT /admin/api/cms/site-document` (`server/handlers/cms/siteDocument.ts`, omit-means-untouched at the repository).
+
 ## Admin UI
 
 ### Settings → Languages
@@ -238,6 +280,26 @@ The first "Add language" seeds `defaultLocale` from the previously-implicit defa
 
 The `siteUrl` field (`src/admin/modals/Settings/sections/GeneralSection.tsx`) writes `settings.siteUrl`, with helper text noting it's required for hreflang tags and `sitemap.xml` entries.
 
+### Content workspace — per-locale entry editing
+
+`useContentEntryDraft` (`src/admin/pages/content/hooks/useContentEntryDraft.ts`) owns the Content workspace's **own** `activeLocale` (independent of the Site editor's canvas `activeLocale` — the two surfaces never share locale state). It resolves the site's locales from `settings.localization` via `loadCmsSiteSettings` (`src/core/persistence/cmsData.ts`, a lightweight `GET /site` that reads just the shell's settings — it does not load the full `SiteDocument` the Settings modal uses) → `resolveSiteLocales`. A `Select` in the settings panel appears only when 2+ locales exist.
+
+When a **secondary** locale is active, the text-like field getters/setters redirect into the row's `localizations[locale]` overlay instead of the primary cells — the read model mirrors the Site editor's `effectiveNodePropValue` (override value shown, primary offered as the placeholder when inherited):
+
+| Field | Override target | Empty behaviour |
+|---|---|---|
+| Title, Body, custom **text-like** cells (`text` / `longText` / `richText`) | `localizations[locale].cells[fieldId]` | Blank removes the key → inherits the primary cell |
+| Row slug | `localizations[locale].slug` | Blank removes the key → inherits the primary slug. The raw input is normalised through `slugFromTitle` — the SAME normaliser the primary row-slug path uses — so "Hallo Welt" becomes `hallo-welt` rather than an unroutable literal |
+| SEO title / description | `localizations[locale].seo.{title,description}` | Blank clears it (row SEO is read from `.seo` at publish, not from cells) |
+
+Non-translatable fields (media, number, relation, select, …) and row-level identity (collection, status, author, featured media) render **disabled** with a hint while a secondary locale is active — primary state is never mutated. Row-level operations (rename / duplicate) snapshot from the hook's `primary*` values, never the effective ones, so a translation session can't leak a translation into primary cells. The translatable-cell judgment is `isTranslatableDataField` (`src/core/data/fields.ts`) — text-like data-field types, the DATA-field twin of `isTranslatableProp`'s control-type rule.
+
+**Staleness stamping.** The first time a locale override gains content, the draft stamps `sourceHash = translatableRowSourceHash(primaryCells, primarySlug, isTranslatableField)` (`src/core/page-tree/translationStatus.ts`) — the row-level counterpart of `translatableSourceHash`, sharing the same canonicalization + FNV-1a internals (extracted into a private `fnv1aHex`, never duplicated). The predicate is injected (excludes the slug field, carried as the hash's own `slug` key). `rowLocaleDraft.ts` holds the pure overlay-manipulation helpers (write/prune/stamp).
+
+**Save path.** `saveDraft` threads `localizations` to `PATCH /admin/api/cms/data/rows/:id` **only when it changed** (omit-means-untouched), so an ordinary primary-content save never rewrites the stored map. `RowUpsertBodySchema` (`server/handlers/cms/data/schemas.ts`) and `SaveDataRowDraftInputSchema` (`src/core/data/schemas.ts`) both carry the optional field; `handleRowItemPatch` forwards it to `saveDataRowDraft` (repository already round-tripped it since Phase 1). Covered by `server/handlers/cms/data/__tests__/rows.localizations.test.ts`.
+
+**Per-entry translation status (list).** The Content Explorer's entry list shows a translation-status chip per row for the workspace's active secondary locale (`ContentExplorerPanel` receives `secondaryLocaleCode` / `secondaryLocaleLabel`, mirroring `useContentEntryDraft`'s locale selection). The status comes from `translationStatusForRow` (`src/core/page-tree/translationStatus.ts`) — the row-level twin of `translationStatusFor` — over each entry's own collection field set. Only `missing`/`outdated` render (a chip on every up-to-date entry is noise); the chip is `aria-hidden` and its sentence is folded into the row button's accessible name, mirroring the Site Explorer's `TranslationStatusChip` a11y pattern.
+
 ---
 
 ## Forbidden patterns
@@ -248,25 +310,30 @@ The `siteUrl` field (`src/admin/modals/Settings/sections/GeneralSection.tsx`) wr
 | Checking `localizations?.[code]?.slug !== undefined` (or similar) to decide "is this translated" for the hide rule | `hasLocaleTranslation` — the single definition of "translated," shared by routing and every bake path. |
 | Adding/removing/reordering nodes in a `LocaleContentOverride.tree` entry | Overrides only patch `props` on existing node ids. Structure changes require editing the primary tree. |
 | Writing `localizations_json` unconditionally (`input.localizations ?? null`) from a generic content-save path | Only write it when the caller explicitly passes `localizations`; omitting the field must leave stored translations untouched (see `updateDataRowDraftCells`). |
+| `delete page.localizations` (or letting undo drop the key) when a page's last override is cleared | Keep an emptied bag as `{}` — the save layer reads `undefined` as "untouched" and `{}` as "clear", so deleting the key omits the column and the stored (stale) map resurrects on reload/publish. `pruneLocaleOverride` prunes to `{}`, and `retainClearedLocalizations` re-asserts `{}` across undo/redo. |
 | Assuming the default locale's rendered page carries no hreflang `<link>` tags | On a site with 2+ published locales and a `siteUrl` it DOES — the alternates are reciprocal and self-referencing (see "SEO" above). Only a single-language site omits them. |
 
 ---
 
 ## Known limitations
 
-These are correct-by-design gaps in Phase 1, not bugs — content still renders, but the localized output is incomplete in these specific spots:
+These are correct-by-design gaps, not bugs — content still renders, but the localized output or editing surface is incomplete in these specific spots:
 
-- **Loop-rendered collection content is not locale-threaded.** A loop (post list, related-items grid, etc.) rendered on a secondary-locale page currently emits each item's **primary-locale** cells and an **unprefixed** permalink — the loop prefetch (`server/publish/loopPrefetch.ts`) resolves rows against the default locale and `publishedDataRowToLoopItem` builds `/posts/<primary-slug>` rather than `/<basePath>/posts/<translated-slug>`. Only the page/row that owns the route is localized; its embedded collection listings are not. Threading the requesting locale into loop prefetch + permalink composition is a **Phase 1.x fast-follow**.
+- **Loop-rendered collection content is not locale-threaded.** A loop (post list, related-items grid, etc.) rendered on a secondary-locale page currently emits each item's **primary-locale** cells and an **unprefixed** permalink — the loop prefetch (`server/publish/loopPrefetch.ts`) resolves rows against the default locale and `publishedDataRowToLoopItem` builds `/posts/<primary-slug>` rather than `/<basePath>/posts/<translated-slug>`. Only the page/row that owns the route is localized; its embedded collection listings are not. Threading the requesting locale into loop prefetch + permalink composition is a fast-follow.
 - **No `<link rel="canonical">` is emitted yet.** For a `fallback: 'primary'` locale, the primary content is served at the localized URL verbatim, which is duplicate content across the primary and localized URLs. hreflang mitigates this, but an explicit per-page canonical is the stronger signal — see "Roadmap".
+- **A hole fragment from a per-entry template page links locale roots.** Layer C hole fragments carry no entry context (no row id is forwarded to `/_instatic/hole/<nodeId>`), so a `base.locale-switcher` inside a dynamic subtree of a template-origin page uses the `roots` nav target — every locale links its root rather than the translated row URL. Non-template pages get full per-page hrefs.
+- **The switcher `<nav aria-label="Languages">` label is hardcoded English.** Not derived per-locale. Cosmetic; the links themselves are correct.
+- **Inherited rich-text/body shows blank in the Content workspace.** When a locale inherits a `richText`/body cell, the editor renders empty rather than overlaying the primary text as faint context (plain inputs do show the primary as a placeholder).
+- **The default locale cannot be changed in the UI.** `defaultLocale` is seeded once (`getDefaultLocaleCode`) and not re-editable through the Languages panel — changing it requires a direct settings-document edit. Carried from Phase 1.
 
 ## Roadmap (not built in this phase)
 
 Locale settings and the row override schema were deliberately shaped to not require breaking changes for these:
 
-- **Phase 2 — editor translation UI.** A locale switcher and override-editing surface in the Site/Content editors. Today `localizations` can only be set by direct API/DB writes; the canvas always edits primary content.
-- **Phase 3 — AI-assisted translation.** Populating `RowLocalizations` from the AI agent, using `sourceHash` for staleness detection.
+- **Phase 3 — AI-assisted translation.** Populating `RowLocalizations` from the AI agent, using `sourceHash` for staleness detection (`translationStatusFor` already surfaces the `outdated` signal the agent would act on).
 - **Phase 4 — domain-per-locale routing.** `LocaleConfig.domain` is already stored and shown in the Languages UI, but the router only resolves locale by path prefix; host-based resolution is unimplemented.
-- **`<link rel="canonical">`.** Not emitted yet. Most relevant for `fallback: 'primary'` locales, where the primary content is served at the localized URL (duplicate content) — a per-page canonical would point search engines at the authoritative URL. Loop locale-threading (see "Known limitations") is the related Phase 1.x item.
+- **`<link rel="canonical">`.** Not emitted yet. Most relevant for `fallback: 'primary'` locales, where the primary content is served at the localized URL (duplicate content) — a per-page canonical would point search engines at the authoritative URL.
+- **Fast-follows** (see "Known limitations"): loop locale-threading, hole-fragment per-entry context, per-locale switcher label, inherited rich-text preview, and a default-locale-change UI.
 
 ---
 
@@ -281,10 +348,15 @@ Locale settings and the row override schema were deliberately shaped to not requ
   - `src/core/page-tree/siteSettings.ts` — `LocaleConfig`, `LocalizationSettings`, `resolveSiteLocales`, `getDefaultLocaleCode`
   - `src/core/page-tree/localizations.ts` — `RowLocalizations`, `parseRowLocalizations`
   - `src/core/page-tree/localize.ts` — the resolution engine
+  - `src/core/page-tree/translationStatus.ts` — `translatableSourceHash`, `translatableRowSourceHash`, `translationStatusFor`
+  - `src/core/module-engine/translatableProp.ts`, `src/core/data/fields.ts` — `isTranslatableProp` / `isTranslatableDataField`
+  - `src/admin/pages/site/store/slices/site/localeGate.ts`, `localeActions.ts` — Site-editor secondary-locale gate + override actions
+  - `src/admin/pages/site/canvas/LocaleSwitcher.tsx`, `src/admin/shared/dialogs/LocalizePageDialog/` — canvas switcher + per-locale slug/SEO dialog
   - `server/publish/localeRouting.ts` — `resolveRequestLocale`
   - `server/publish/publicRouter.ts` — locale-aware route resolution
   - `server/publish/publishSite.ts`, `server/publish/bakeDataRows.ts`, `server/publish/publishRow.ts` — per-locale bake
   - `src/core/publisher/hreflang.ts` — `buildPageAlternates`, `buildRowAlternates`
+  - `src/core/publisher/localeNav.ts`, `src/modules/base/locale-switcher/` — `base.locale-switcher` visitor-facing language nav
   - `server/publish/sitemap.ts` — `buildSitemapXml`
   - `server/handlers/cms/hole.ts`, `server/publish/holeRuntime.ts` — locale-aware Layer C
   - `src/admin/modals/Settings/sections/LanguagesSection.tsx` — Languages settings UI
@@ -293,5 +365,9 @@ Locale settings and the row override schema were deliberately shaped to not requ
   - `src/core/page-tree/__tests__/localize.test.ts`, `src/core/page-tree/__tests__/siteSettings.localization.test.ts`
   - `server/publish/__tests__/localeRouting.test.ts`, `server/publish/__tests__/sitemap.test.ts`
   - `src/__tests__/server/publicRouterLocale.test.ts`, `src/__tests__/server/publishStaticArtefact.test.ts`, `src/__tests__/server/publishRowLocaleArtefacts.test.ts`
-  - `src/core/publisher/__tests__/hreflang.test.ts`
+  - `src/core/publisher/__tests__/hreflang.test.ts`, `src/__tests__/publisher/localeSwitcherRender.test.ts`
   - `src/__tests__/server/holePlaceholder.test.ts`, `src/__tests__/server/holeRouteHandler.test.ts`
+  - `src/core/page-tree/__tests__/translationStatus.test.ts`, `src/core/module-engine/__tests__/translatableProp.test.ts`, `src/core/data/__tests__/fields.test.ts`
+  - `src/__tests__/editor-store/localeEditing.test.ts`, `localeCanvasOverlay.test.ts`, `translationStatusBadge.test.ts`
+  - `src/__tests__/ui/localizePageDialog.test.tsx`, `src/__tests__/dom-panel/layerNodeContextMenu.test.tsx`
+  - `server/handlers/cms/data/__tests__/rows.localizations.test.ts`, `src/__tests__/server/siteDocumentSave.test.ts`

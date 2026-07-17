@@ -1,4 +1,5 @@
 import type { EditorStoreSliceCreator } from '@site/store/types'
+import { resolveSiteLocales } from '@core/page-tree'
 import {
   INITIAL_ZOOM,
   RESET_ZOOM,
@@ -51,6 +52,17 @@ interface CanvasSlice {
   /** Active page ID */
   activePageId: string | null
   /**
+   * Active editing locale, or `null` for the site's primary language.
+   *
+   * `null` MEANS primary — every mutation writes the source content directly.
+   * A non-null value is always a validated SECONDARY locale code (see
+   * `setActiveLocale`); the editor then redirects translatable prop writes into
+   * the page's `localizations` overlay and blocks structural edits. Only
+   * meaningful on page documents — Visual Components are always edited in the
+   * primary language, so entering a VC document resets this to `null`.
+   */
+  activeLocale: string | null
+  /**
    * Page ID to restore when exiting VC canvas mode.
    * Captured by setActiveDocument when transitioning into VC mode from
    * the default page canvas (activeDocument === null). Cleared on exit.
@@ -91,6 +103,13 @@ interface CanvasSlice {
   /** Set (or clear, with null) the active custom-condition editing context. */
   setActiveConditionId: (id: string | null) => void
   setActivePage: (pageId: string) => void
+  /**
+   * Switch the active editing locale. A `null` argument, the site's default
+   * locale, or any code not present in `resolveSiteLocales(site.settings)` all
+   * resolve to `null` (primary) — so the caller can pass a raw code and trust
+   * the store to reject stale / default / unknown values.
+   */
+  setActiveLocale: (code: string | null) => void
   setCanvasMode: (mode: CanvasMode) => void
   setCanvasView: (view: CanvasView) => void
   /** Toggle (or set) whether runtime scripts run inside the editable iframes. */
@@ -126,6 +145,7 @@ export const createCanvasSlice: EditorStoreSliceCreator<CanvasSlice> = (set, get
   activeBreakpointId: 'desktop',
   activeConditionId: null,
   activePageId: null,
+  activeLocale: null,
   previousActivePageId: null,
   canvasMode: 'select',
   canvasView: 'design',
@@ -150,6 +170,20 @@ export const createCanvasSlice: EditorStoreSliceCreator<CanvasSlice> = (set, get
   setActiveConditionId: (id) => set({ activeConditionId: id }),
 
   setActivePage: (pageId) => set({ activePageId: pageId }),
+
+  // Validate against the site's resolved locales: null / unknown / the default
+  // locale all collapse to null (primary). A stale code left over after the
+  // locale is removed from settings therefore degrades to primary on the next
+  // switch — no subscription needed.
+  setActiveLocale: (code) => {
+    const site = get().site
+    if (code === null || !site) {
+      set({ activeLocale: null })
+      return
+    }
+    const match = resolveSiteLocales(site.settings).find((l) => l.code === code)
+    set({ activeLocale: match && !match.isDefault ? code : null })
+  },
 
   setCanvasMode: (mode) => set({ canvasMode: mode }),
 

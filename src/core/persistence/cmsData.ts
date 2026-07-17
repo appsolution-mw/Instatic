@@ -21,6 +21,8 @@ import {
 } from '@core/data/schemas'
 import type { LoopItem } from '@core/loops/types'
 import { LoopItemSchema } from '@core/loops/types'
+import type { SiteSettings } from '@core/page-tree'
+import { parseSiteSettings } from '@core/page-tree'
 import { apiRequest, assertOk, ApiError, type FetchLike } from '@core/http'
 
 // ---------------------------------------------------------------------------
@@ -180,6 +182,31 @@ export async function getCmsDataRow(
     if (err instanceof ApiError && err.status === 404) return null
     throw err
   }
+}
+
+/**
+ * Fetch just the site shell's settings — the lightweight read the Content
+ * workspace uses to resolve the configured locales for its per-locale editor
+ * (it does not need the full `SiteDocument` the Settings modal loads). Tolerant:
+ * a malformed or absent settings blob degrades to `DEFAULT_SITE_SETTINGS` via
+ * `parseSiteSettings`, so the workspace simply behaves as single-locale.
+ */
+const SiteSettingsEnvelope = Type.Object(
+  { site: Type.Optional(Type.Object({ settings: Type.Optional(Type.Unknown()) }, { additionalProperties: true })) },
+  { additionalProperties: true },
+)
+
+export async function loadCmsSiteSettings(
+  fetchImpl: FetchLike = globalThis.fetch.bind(globalThis),
+  basePath = '/admin/api/cms',
+): Promise<SiteSettings> {
+  const body = await apiRequest(`${basePath}/site`, {
+    method: 'GET',
+    schema: SiteSettingsEnvelope,
+    fetchImpl,
+    fallbackMessage: 'CMS site settings load failed',
+  })
+  return parseSiteSettings(body.site?.settings)
 }
 
 export async function createCmsDataRow(

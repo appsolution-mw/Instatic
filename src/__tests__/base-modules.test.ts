@@ -38,6 +38,7 @@ import { SvgModule } from '@modules/base/svg'
 import { VideoModule } from '@modules/base/video'
 import { ListModule } from '@modules/base/list'
 import { LinkModule } from '@modules/base/link'
+import { LocaleSwitcherModule } from '@modules/base/locale-switcher'
 import { BodyModule } from '@modules/base/body'
 import { VisualComponentRefModule } from '@modules/base/visualComponentRef'
 import { SlotInstanceModule } from '@modules/base/slotInstance'
@@ -57,6 +58,7 @@ runModuleConformanceSuite(SvgModule)
 runModuleConformanceSuite(VideoModule)
 runModuleConformanceSuite(ListModule)
 runModuleConformanceSuite(LinkModule)
+runModuleConformanceSuite(LocaleSwitcherModule)
 runModuleConformanceSuite(VisualComponentRefModule)
 runModuleConformanceSuite(SlotInstanceModule)
 runModuleConformanceSuite(SlotOutletModule)
@@ -108,6 +110,7 @@ describe('base module registration', () => {
       VideoModule,
       ButtonModule,
       LinkModule,
+      LocaleSwitcherModule,
       VisualComponentRefModule,
       SlotInstanceModule,
       SlotOutletModule,

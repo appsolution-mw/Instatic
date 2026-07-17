@@ -15,6 +15,7 @@ import { GlobeSolidIcon } from 'pixel-art-icons/icons/globe-solid'
 import { SiteCreateDialog, buildScriptPath, buildStylePath, slugifySiteItemName, type SiteCreatePayload, type SiteCreateKind } from '@admin/shared/dialogs/SiteCreateDialog'
 import type { ExplorerContextMenuItem } from '@site/explorer-actions'
 import { TemplateSettingsDialog, type TemplateSettingsPayload } from '@admin/shared/dialogs/TemplateSettingsDialog'
+import { useLocalizePageDialog } from './useLocalizePageDialog'
 import { useVCDeletionConfirm } from '@admin/shared/dialogs/VCDeletionConfirmDialog'
 import { useConfirmDelete } from '@admin/shared/dialogs/ConfirmDeleteDialog'
 import {
@@ -152,6 +153,7 @@ export function SiteExplorerPanel({
   }
 
   const pages = site?.pages ?? []
+  const localize = useLocalizePageDialog(pages)
   const normalPages = pages.filter((page) => !page.template)
   const templatePages = pages.filter((page) => page.template)
   const components = site?.visualComponents ?? []
@@ -417,6 +419,14 @@ export function SiteExplorerPanel({
           setContextMenu(null)
         },
       },
+      ...(localize.activeSecondaryLocale ? [{
+        label: `Localize (${localize.activeSecondaryLocale.label})`,
+        icon: <GlobeSolidIcon size={13} />,
+        action: () => {
+          localize.openLocalize(page)
+          setContextMenu(null)
+        },
+      }] : []),
       ...templateMenuItems(target),
     ]
   }
@@ -528,6 +538,7 @@ export function SiteExplorerPanel({
         pinned: isHomePage(page),
         ariaLabel: `Open page ${page.title}`,
         target: { kind: 'page', id: page.id, title: page.title, slug: page.slug },
+        statusPageId: page.id,
       })),
     )
     : null
@@ -660,6 +671,7 @@ export function SiteExplorerPanel({
             onSave={handleSaveTemplateSettings}
           />
         )}
+        {localize.dialog}
         {pathConfirmPlan && (
           <SiteExplorerPathConfirmDialog
             plan={pathConfirmPlan}

@@ -18,7 +18,6 @@ import {
   createNode,
   insertNode,
   deleteNode,
-  updateNodeProps,
   setBreakpointOverride,
   clearBreakpointOverride,
   renameNode,
@@ -152,7 +151,7 @@ function coalesceKeyForPatch(
 }
 
 export function createNodeActions(helpers: SiteSliceHelpers): NodeActions {
-  const { get, set, mutateActiveTree, mutateActiveTreeAndSite } = helpers
+  const { get, set, mutateActiveTree, mutateActiveTreeAndSite, mutateNodeProps } = helpers
 
   const actions: NodeActions = {
     insertNode: (moduleId, defaults, parentId, index) => {
@@ -313,16 +312,11 @@ export function createNodeActions(helpers: SiteSliceHelpers): NodeActions {
     },
 
     updateNodeProps: (nodeId, patch) => {
-      mutateActiveTree(
-        (tree) => {
-          const node = tree.nodes[nodeId]
-          if (!node) throw new Error(`[PageTree] Node "${nodeId}" not found`)
-          if (!recordPatchChanges(node.props, patch)) return false
-          updateNodeProps(tree, nodeId, patch)
-          return true
-        },
-        coalesceKeyForPatch('props', nodeId, patch),
-      )
+      // Locale-aware choke point: primary mode writes node.props; secondary
+      // locale redirects translatable props into the page's localization overlay
+      // (and blocks non-translatable props). All routing lives in the helper —
+      // this action stays locale-naive.
+      mutateNodeProps(nodeId, patch, coalesceKeyForPatch('props', nodeId, patch))
     },
 
     setNodeInlineStyles: (nodeId, patch) => {

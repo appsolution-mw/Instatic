@@ -18,8 +18,10 @@
 
 import { useEffect, useRef } from 'react'
 import { useEditorStore, selectActivePage } from '@site/store/store'
-import { publishPage } from '@core/publisher'
+import { buildLocaleNav, publishPage } from '@core/publisher'
+import { localizePage } from '@core/page-tree'
 import { registry } from '@core/module-engine'
+import { isTemplatePage } from '@core/templates'
 import { useTemplatePreviewContext } from '@site/hooks/useTemplatePreviewContext'
 import { EyeSolidIcon } from 'pixel-art-icons/icons/eye-solid'
 import { CloseIcon } from 'pixel-art-icons/icons/close'
@@ -31,6 +33,7 @@ export function PreviewOverlay() {
   const closePreview = useEditorStore((s) => s.closePreview)
   const site = useEditorStore((s) => s.site)
   const activePage = useEditorStore(selectActivePage)
+  const activeLocale = useEditorStore((s) => s.activeLocale)
   const { context: templatePreviewContext } = useTemplatePreviewContext(activePage)
 
   const closeBtnRef = useRef<HTMLButtonElement>(null)
@@ -59,8 +62,24 @@ export function PreviewOverlay() {
 
   if (!open || !site || !activePage) return null
 
-  const { html } = publishPage(activePage, site, registry, {
+  // When a secondary locale is active, preview the LOCALIZED page (merged
+  // per-node overrides + localized slug), not the primary document — otherwise
+  // the preview shows primary copy while the editor is in translation mode.
+  const previewPage = activeLocale ? localizePage(activePage, activeLocale, false) : activePage
+
+  const { html } = publishPage(previewPage, site, registry, {
     templateContext: templatePreviewContext,
+    // Language-switcher preview fidelity: hrefs derive from the PRIMARY page
+    // (the correct nav target); `localeCode` marks which entry is current so
+    // the switcher highlights the previewed locale. Template pages have no
+    // fixed URL of their own — the switcher stays empty there.
+    localeNav: isTemplatePage(activePage)
+      ? undefined
+      : buildLocaleNav({
+          settings: site.settings,
+          localeCode: activeLocale ?? undefined,
+          target: { kind: 'page', page: activePage },
+        }),
   })
 
   return (

@@ -49,11 +49,20 @@ import {
   softDeleteDataRow,
 } from './mutations'
 import { listDataRowIdSlugs, listSoftDeletedDataRowIds } from './read'
+import type { RowLocalizations } from '@core/page-tree'
 
 export interface DataRowWrite {
   id: string
   cells: Record<string, unknown>
   slug: string
+  /**
+   * Per-locale translation overrides. Omitted leaves the stored
+   * `localizations_json` untouched; provided (INCLUDING an empty `{}`, which
+   * clears all overrides) overwrites it — the same omit/overwrite contract as
+   * `updateDataRowDraftCells`. Only page writes carry this today; component and
+   * layout writes leave it undefined (Visual Components aren't localized).
+   */
+  localizations?: RowLocalizations
 }
 
 export interface ApplyDataRowChangesInput {
@@ -119,9 +128,13 @@ export async function applyDataRowChangesInTx(
     const storedSlug = existingSlugById.get(write.id)
     if (storedSlug === undefined) continue // created or revived below
     if (storedSlug === write.slug) {
-      await updateDataRowDraftCells(tx, write.id, { cells: write.cells, slug: write.slug }, actorUserId)
+      await updateDataRowDraftCells(
+        tx, write.id, { cells: write.cells, slug: write.slug, localizations: write.localizations }, actorUserId,
+      )
     } else {
-      await updateDataRowDraftCells(tx, write.id, { cells: write.cells, slug: '' }, actorUserId)
+      await updateDataRowDraftCells(
+        tx, write.id, { cells: write.cells, slug: '', localizations: write.localizations }, actorUserId,
+      )
       parked.push(write)
     }
     await stampDataRowSeq(tx, write.id, seq)
@@ -129,10 +142,16 @@ export async function applyDataRowChangesInTx(
   for (const write of writes) {
     if (existingSlugById.has(write.id)) continue
     if (softDeletedIds.has(write.id)) {
-      await resurrectDataRow(tx, write.id, { cells: write.cells, slug: '' }, actorUserId)
+      await resurrectDataRow(
+        tx, write.id, { cells: write.cells, slug: '', localizations: write.localizations }, actorUserId,
+      )
       parked.push(write)
     } else {
-      await createDataRow(tx, { id: write.id, tableId, cells: write.cells, slug: write.slug }, actorUserId)
+      await createDataRow(
+        tx,
+        { id: write.id, tableId, cells: write.cells, slug: write.slug, localizations: write.localizations },
+        actorUserId,
+      )
     }
     await stampDataRowSeq(tx, write.id, seq)
   }

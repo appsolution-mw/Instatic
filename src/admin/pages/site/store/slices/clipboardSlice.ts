@@ -42,6 +42,7 @@ import {
 import { resolveInsertLocation } from '@site/store/insertLocation'
 import type { EditorStoreSliceCreator } from '@site/store/types'
 import { buildSiteHelpers } from './site/helpers'
+import { activeSecondaryLocale, toastStructureBlocked } from './site/localeGate'
 
 /**
  * In-memory snapshot of the latest copy/cut. Mirrors the persisted payload
@@ -227,6 +228,15 @@ export const createClipboardSlice: EditorStoreSliceCreator<ClipboardSlice> = (
 
     pasteNode: (targetNodeId) => {
       const state = get()
+      // Paste is a structural insert into the active tree — blocked while a
+      // secondary locale is active (same rule as insertNode / duplicateNode).
+      // Without this, Cmd+V in translation mode would mutate the PRIMARY tree
+      // through `mutateSiteState`, which is ungated. Structural edits happen in
+      // the primary language.
+      if (activeSecondaryLocale(state) !== null) {
+        toastStructureBlocked()
+        return null
+      }
       const entry = state.clipboardEntry
       if (!entry || entry.rootNodeIds.length === 0) return null
 

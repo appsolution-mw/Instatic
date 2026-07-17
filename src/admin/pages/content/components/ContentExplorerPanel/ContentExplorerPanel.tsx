@@ -14,8 +14,12 @@ import { MoveIcon } from 'pixel-art-icons/icons/move'
 import { Settings2SolidIcon } from 'pixel-art-icons/icons/settings-2-solid'
 import { UploadIcon } from 'pixel-art-icons/icons/upload'
 import { readTitleCell } from '@core/data/cells'
+import { translationStatusForRow } from '@core/page-tree'
 import type { CmsMediaAsset } from '@core/persistence'
 import type { DataTable, DataRow, UpdateDataTableInput } from '@core/data/schemas'
+import { rowFieldTranslatable } from '@content/hooks/rowLocaleDraft'
+import { EntryTranslationChip } from './EntryTranslationChip'
+import { describeEntryTranslationStatus, type EntryTranslationBadge } from './entryTranslationBadge'
 import { ExplorerItemContextMenu, type ExplorerContextMenuItem } from '@site/explorer-actions'
 import { pickVariantUrl } from '@admin/pages/media/utils/variants'
 import explorerStyles from '../../../site/panels/SiteExplorerPanel/SiteExplorerPanel.module.css'
@@ -52,6 +56,14 @@ interface ContentExplorerPanelProps {
   canEditEntry: (entry: DataRow) => boolean
   canMoveEntry: (entry: DataRow) => boolean
   canPublishEntry: (entry: DataRow) => boolean
+  /**
+   * The active SECONDARY locale for the workspace (mirrors the entry editor's
+   * locale selection), or `null` in primary mode. When set, each entry row
+   * shows a translation-status chip for this locale (spec §6). `label` names it
+   * in the chip tooltip + row accessible name.
+   */
+  secondaryLocaleCode: string | null
+  secondaryLocaleLabel: string | null
   /**
    * Resolves the entry's `featuredMedia` cell to a loaded media asset, when
    * one is available. Returns `null` while the asset list hasn't loaded yet,
@@ -98,6 +110,11 @@ function entryAuthorLabel(entry: DataRow): string {
   return 'Unknown author'
 }
 
+/** Lowercase the first character so a badge sentence reads inline after " — ". */
+function lowerFirst(text: string): string {
+  return text.length === 0 ? text : text.charAt(0).toLowerCase() + text.slice(1)
+}
+
 export function ContentExplorerPanel({
   loading,
   error,
@@ -112,6 +129,8 @@ export function ContentExplorerPanel({
   canEditEntry,
   canMoveEntry,
   canPublishEntry,
+  secondaryLocaleCode,
+  secondaryLocaleLabel,
   getFeaturedMediaAssetForEntry,
   onSelectCollection,
   onSelectEntry,
@@ -136,6 +155,24 @@ export function ContentExplorerPanel({
   const entryListLabel = selectedCollection?.pluralLabel || 'Entries'
   const singularLabel = selectedCollection?.singularLabel || 'entry'
   const newEntryLabel = `New ${singularLabel.toLowerCase()}`
+
+  /**
+   * Translation-status badge for an entry against the active secondary locale,
+   * or `null` in primary mode / for an up-to-date entry. Reuses the entry's own
+   * collection so a mixed list (entries from several collections) hashes each
+   * against its own translatable field set.
+   */
+  function entryTranslationBadge(entry: DataRow): EntryTranslationBadge | null {
+    if (secondaryLocaleCode === null) return null
+    const status = translationStatusForRow(
+      entry.cells,
+      entry.slug,
+      entry.localizations,
+      secondaryLocaleCode,
+      rowFieldTranslatable(collectionForEntry(entry)),
+    )
+    return describeEntryTranslationStatus(status, secondaryLocaleLabel)
+  }
 
   function collectionForEntry(entry: DataRow): DataTable | null {
     return collections.find((collection) => collection.id === entry.tableId) ?? selectedCollection
@@ -387,7 +424,10 @@ export function ContentExplorerPanel({
               <EmptyState compact title="No entries yet." />
             ) : (
               <div className={explorerStyles.rows}>
-                {entries.map((entry) => (
+                {entries.map((entry) => {
+                  const title = readTitleCell(entry.cells)
+                  const badge = entryTranslationBadge(entry)
+                  return (
                   <button
                     key={entry.id}
                     type="button"
@@ -396,18 +436,24 @@ export function ContentExplorerPanel({
                       styles.entryRow,
                       entry.id === selectedEntryId && explorerStyles.rowActive,
                     )}
+                    // The visible chip is aria-hidden, so fold the status into the
+                    // row's accessible name when a badge shows (only then override
+                    // the natural text-content name).
+                    aria-label={badge ? `${title} — ${lowerFirst(badge.description)}` : undefined}
                     onClick={() => onSelectEntry(entry)}
                     onContextMenu={(event) => openContextMenu({ kind: 'entry', entry }, event)}
                     onKeyDown={(event) => openKeyboardContextMenu({ kind: 'entry', entry }, event)}
                   >
                     <EntryRowPreview asset={getFeaturedMediaAssetForEntry(entry)} />
                     <span className={styles.entryTitleStack}>
-                      <span className={styles.entryTitle}>{readTitleCell(entry.cells)}</span>
+                      <span className={styles.entryTitle}>{title}</span>
                       <span className={styles.entryAuthor} aria-hidden="true">{entryAuthorLabel(entry)}</span>
                     </span>
+                    {badge && <EntryTranslationChip {...badge} />}
                     <span className={explorerStyles.rowMeta}>{entry.status}</span>
                   </button>
-                ))}
+                  )
+                })}
               </div>
             )}
           </section>

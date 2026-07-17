@@ -1,8 +1,10 @@
 import { create } from 'zustand'
 import { mutative } from 'zustand-mutative'
 import { subscribeWithSelector } from 'zustand/middleware'
-import type { Page } from '@core/page-tree'
+import type { Page, TranslationStatus } from '@core/page-tree'
+import { localizePage, resolveSiteLocales, translationStatusFor } from '@core/page-tree'
 import { flattenVCToVirtualPage } from '@core/visualComponents'
+import { activeSecondaryLocale, isNodeLocaleUntranslated, hasNodeLocaleOverride, isTranslatablePropKey } from './slices/site/localeGate'
 import type { EditorStore } from './types'
 import { createSiteSlice } from './slices/siteSlice'
 import { createSelectionSlice } from './slices/selectionSlice'
@@ -214,10 +216,26 @@ export const selectRightSidebarExpanded = (s: EditorStore) =>
 /** @internal — module-level WeakMap for stable virtual-page references */
 const _vcVirtualPageCache = new WeakMap<object, Page>()
 
+// Single-slot memo for the secondary-locale canvas overlay. `localizePage`
+// returns a NEW page object whenever an override applies, so without this every
+// NodeRenderer selector sweep would produce a fresh reference and re-render the
+// whole tree. Keying on (primaryPage identity, locale) is complete: the primary
+// page ref changes on ANY mutation (Mutative copy-on-write, incl. localizations
+// which live inside the page), and the locale is the only other input to
+// `localizePage`. A locale switch therefore invalidates the slot immediately —
+// the stale-overlay bug (wrong-language text lingering after a switch) can't
+// occur. Same single-slot rationale as `_activePageCache`: one shared (page,
+// locale) per sweep, so the first caller pays and the rest hit the cache.
+let _localizedCanvasCache: { page: Page; locale: string; localized: Page } | null = null
+
 /**
  * Select the current canvas document as a Page.
  *
- * - activeDocument === null or kind === 'page': returns the active page (same as selectActivePage).
+ * - activeDocument === null or kind === 'page': returns the active page. When a
+ *   secondary locale is active, the page's `localizations[locale]` overrides are
+ *   overlaid onto the tree via `localizePage` so every NodeRenderer previews the
+ *   translated copy. In primary mode the returned reference is byte-identical to
+ *   `selectActivePage` (existing reference-equality expectations must not break).
  * - activeDocument.kind === 'visualComponent': returns a virtual Page built from the VC's rootNode.
  *   The virtual Page is memoised via WeakMap on vc (the whole VC object) so Zustand's Object.is
  *   check passes between renders when the VC has not mutated.
@@ -226,7 +244,20 @@ export const selectActiveCanvasPage = (s: EditorStore): Page | null => {
   const { activeDocument } = s
 
   if (!activeDocument || activeDocument.kind === 'page') {
-    return selectActivePage(s)
+    const page = selectActivePage(s)
+    if (!page) return null
+    const locale = activeSecondaryLocale(s)
+    if (locale === null) return page
+    if (
+      _localizedCanvasCache &&
+      _localizedCanvasCache.page === page &&
+      _localizedCanvasCache.locale === locale
+    ) {
+      return _localizedCanvasCache.localized
+    }
+    const localized = localizePage(page, locale, false)
+    _localizedCanvasCache = { page, locale, localized }
+    return localized
   }
 
   if (activeDocument.kind === 'visualComponent') {
@@ -247,6 +278,107 @@ export const selectActiveCanvasPage = (s: EditorStore): Page | null => {
   }
 
   return null
+}
+
+/**
+ * Select whether `nodeId` should render the "untranslated" marker in the canvas.
+ *
+ * True only when a secondary locale is active on a page document, the node
+ * carries a translatable surface, and the PRIMARY page has no override for it
+ * yet — see `isNodeLocaleUntranslated`. Resolves to a plain boolean so per-node
+ * NodeRenderer memoization stays clean: only rows whose flag flips re-render.
+ */
+export const selectNodeLocaleUntranslated = (s: EditorStore, nodeId: string): boolean =>
+  isNodeLocaleUntranslated(s, nodeId)
+
+/**
+ * Select whether `nodeId` has a translation override under the active secondary
+ * locale — gates the "Reset translation override" context-menu item so it
+ * appears only when there is something to reset. See `hasNodeLocaleOverride`.
+ */
+export const selectNodeHasLocaleOverride = (s: EditorStore, nodeId: string): boolean =>
+  hasNodeLocaleOverride(s, nodeId)
+
+// ---------------------------------------------------------------------------
+// selectPageTranslationStatus — Site Explorer per-page translation badges.
+//
+// Each visible page row's badge subscribes to this selector, so every store set
+// re-runs it once per row. Without a memo each run would re-hash that page's
+// whole translatable surface. Keyed on page identity: Mutative copy-on-write
+// replaces the page reference on ANY change to it (its `localizations` live
+// inside the page), so a stale hash is impossible; the stored `locale` guards a
+// locale switch on an otherwise-unchanged page. WeakMap so evicted pages are
+// collected. Same single-slot-per-input rationale as `_activePageCache`.
+// ---------------------------------------------------------------------------
+
+const _pageTranslationStatusCache = new WeakMap<Page, { locale: string; status: TranslationStatus }>()
+
+// Single-slot pages-by-id index. Every mounted explorer page row runs the
+// status selector per store set; an unmemoized `pages.find` there is
+// O(rows × pages) per sweep. Keyed on `site.pages` identity — Mutative
+// copy-on-write replaces the array exactly when any page changes, so the
+// first selector after a set rebuilds the index once and the rest of the
+// sweep hits it. Same single-slot rationale as `_activePageCache`.
+let _pagesByIdCache: { pages: readonly Page[]; byId: Map<string, Page> } | null = null
+
+function pageById(s: EditorStore, pageId: string): Page | undefined {
+  const pages = s.site?.pages
+  if (!pages) return undefined
+  if (!_pagesByIdCache || _pagesByIdCache.pages !== pages) {
+    _pagesByIdCache = { pages, byId: new Map(pages.map((p) => [p.id, p])) }
+  }
+  return _pagesByIdCache.byId.get(pageId)
+}
+
+/**
+ * Translation status of `pageId` under the active SECONDARY locale, or `null`
+ * when no badge should show: primary mode (no secondary locale active), the page
+ * is gone, or it is a template. Templates are not directly routable, so their
+ * translation state is not surfaced in the explorer. Uses the same registry-bound
+ * predicate (`isTranslatablePropKey`) that stamps the source hash, so `current`
+ * and `outdated` compare like against like.
+ */
+export const selectPageTranslationStatus = (
+  s: EditorStore,
+  pageId: string,
+): TranslationStatus | null => {
+  const locale = activeSecondaryLocale(s)
+  if (locale === null) return null
+  const page = pageById(s, pageId)
+  if (!page || page.template) return null
+  const cached = _pageTranslationStatusCache.get(page)
+  if (cached && cached.locale === locale) return cached.status
+  const status = translationStatusFor(page, locale, isTranslatablePropKey)
+  _pageTranslationStatusCache.set(page, { locale, status })
+  return status
+}
+
+// Single-slot memo for the active secondary locale's label — every explorer
+// page row subscribes to it, and `resolveSiteLocales(...).find` per row per
+// sweep is avoidable. Keyed on (settings identity, locale): Mutative replaces
+// `settings` when the locale list changes, and the locale code is the only
+// other input.
+let _localeLabelCache: { settings: object; locale: string; label: string } | null = null
+
+/**
+ * Human label of the active secondary locale (e.g. `"Deutsch"`), or `null` in
+ * primary mode. Feeds the explorer badge tooltip / accessible name
+ * ("Not translated into Deutsch") so the status carries the locale it refers to.
+ */
+export const selectActiveSecondaryLocaleLabel = (s: EditorStore): string | null => {
+  const locale = activeSecondaryLocale(s)
+  if (locale === null || !s.site) return null
+  const settings = s.site.settings
+  if (
+    _localeLabelCache &&
+    _localeLabelCache.settings === settings &&
+    _localeLabelCache.locale === locale
+  ) {
+    return _localeLabelCache.label
+  }
+  const label = resolveSiteLocales(settings).find((l) => l.code === locale)?.label ?? locale
+  _localeLabelCache = { settings, locale, label }
+  return label
 }
 
 /**

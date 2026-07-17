@@ -133,6 +133,49 @@ describe('public rendering', () => {
     expect(out.siteId).toBe('project_1')
   })
 
+  // Wiring regression for base.locale-switcher: the nav must be composed from
+  // the UNTRANSLATED primary page. On a secondary-locale render the page handed
+  // to publishPage is the OVERLAID one (its slug is already localized), so a
+  // nav built from it would point the default-locale link at the translated
+  // slug — a 404.
+  it('locale switcher on a secondary render links the default locale at the PRIMARY slug', async () => {
+    const snap = snapshot('Hallo Welt')
+    snap.site.settings.localization = {
+      defaultLocale: 'en',
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+      ],
+    }
+    const page = snap.site.pages[0]!
+    page.slug = 'welcome'
+    page.localizations = { de: { slug: 'willkommen' } }
+    page.nodes.root!.children = ['text_1', 'switcher_1']
+    page.nodes.switcher_1 = {
+      id: 'switcher_1',
+      moduleId: 'base.locale-switcher',
+      props: {},
+      breakpointOverrides: {},
+      children: [],
+    }
+
+    const { html } = await renderPublishedSnapshot(snap, {
+      db: makeFakeDb(snap),
+      locale: {
+        code: 'de',
+        label: 'Deutsch',
+        basePath: '/de',
+        published: true,
+        fallback: 'primary',
+        isDefault: false,
+      },
+    })
+
+    expect(html).toContain('<a href="/welcome" hreflang="en" lang="en">English</a>')
+    expect(html).toContain('<span aria-current="true" lang="de">Deutsch</span>')
+    expect(html).not.toContain('href="/willkommen"')
+  })
+
   // Guards the data-row-wrapper's unique early-return branch: no entry template
   // in the chain → null (404 upstream). This branch is the only behaviour that
   // differs from the shared render tail.

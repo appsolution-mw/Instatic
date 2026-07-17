@@ -67,6 +67,7 @@ import {
   type ClearPageTemplateInput,
 } from '@core/ai'
 import type { EditorStore } from '@site/store/types'
+import { translationModeToolBlock } from './translationModeGuard'
 import { registry } from '@core/module-engine'
 import { sanitizeRichtext, isRichtextPropKey } from '@core/sanitize'
 import { importHtml } from '@core/htmlImport'
@@ -581,6 +582,13 @@ export async function executeAgentTool(
   rawInput: unknown,
 ): Promise<AiToolOutput> {
   try {
+    // Translation-mode guard (see translationModeGuard.ts): block write tools
+    // while a secondary locale is active — they would silently no-op/redirect
+    // yet report success. Also covers the MCP workspace bridge, which dispatches
+    // site tools through this same function (SitePage.tsx).
+    const localeBlock = translationModeToolBlock(toolName, getStoreState())
+    if (localeBlock) return localeBlock
+
     // Auto-navigate: if a node-targeting tool references a node that lives in a
     // different document, switch the canvas to that document BEFORE running, so
     // the mutation lands in the right tree and stays visible to the user.

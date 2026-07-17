@@ -31,6 +31,7 @@ import type { Page, SiteDocument } from '@core/page-tree'
 import type { IModuleRegistry } from '@core/module-engine'
 import type { TemplateRenderDataContext } from '@core/templates/dynamicBindings'
 import type { LoopFetchResult } from '@core/loops/types'
+import type { ResolvedLocaleNav } from './localeNav'
 
 /**
  * Resolved loop data for one `base.loop` node, produced by the server's
@@ -130,6 +131,15 @@ export interface RenderConfig {
    * pre-localization publish — the single-language zero-diff invariant.
    */
   readonly localeCode?: string
+  /**
+   * Pre-resolved visitor-facing language nav for `base.locale-switcher`,
+   * built by the CALLER via `buildLocaleNav` from the UNTRANSLATED primary
+   * page / published row — never from `config.page`, which on a secondary
+   * render is the overlaid document (localized slug) and on a template render
+   * is the merged tree. Absent means the switcher renders nothing (single
+   * published locale, or a render surface that doesn't thread it).
+   */
+  readonly localeNav?: ResolvedLocaleNav
 }
 
 /**

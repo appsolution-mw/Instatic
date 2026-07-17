@@ -127,6 +127,11 @@ export async function updateDataRowDraftCells(
  * answer to a client re-submitting an id it previously reaped (undo of a
  * delete). Clears `deleted_at` and overwrites cells/slug; the row keeps its
  * pre-delete status (publish state transitions stay with the publish flow).
+ *
+ * `input.localizations` follows the same omit/overwrite contract as
+ * `updateDataRowDraftCells`: omitting it leaves the revived row's stored
+ * `localizations_json` untouched, passing it — including an empty object —
+ * overwrites the column.
  */
 export async function resurrectDataRow(
   db: DbClient,
@@ -134,6 +139,20 @@ export async function resurrectDataRow(
   input: UpdateDataRowDraftInput,
   actorUserId: string | null = null,
 ): Promise<void> {
+  if (input.localizations !== undefined) {
+    await db`
+      update data_rows
+      set deleted_at = null,
+          cells_json = ${input.cells},
+          slug = ${input.slug},
+          localizations_json = ${input.localizations},
+          updated_by_user_id = ${actorUserId},
+          updated_at = current_timestamp
+      where id = ${rowId}
+        and deleted_at is not null
+    `
+    return
+  }
   await db`
     update data_rows
     set deleted_at = null,

@@ -18,7 +18,12 @@ import { readFileSync } from 'fs'
 import { PreviewOverlay } from '@site/preview/PreviewOverlay'
 import { useEditorStore } from '@site/store/store'
 import { publishPage } from '@core/publisher'
+import { DEFAULT_SITE_SETTINGS } from '@core/page-tree'
 import { makeModule, makeRegistry, makePage, makeSite } from './helpers'
+
+// Register the base modules the localized-preview test renders through.
+import '@modules/base/text'
+import '@modules/base/body'
 
 // ---------------------------------------------------------------------------
 // Store reset
@@ -35,6 +40,7 @@ function resetStore() {
     activeSection: 'pages',
     previewOpen: false,
     hasUnsavedChanges: false,
+    activeLocale: null,
     _historyPast: [],
     _historyFuture: [],
     canUndo: false,
@@ -202,6 +208,65 @@ describe('PreviewOverlay — DOM rendering', () => {
     render(<PreviewOverlay />)
     // Header reads "Preview — {page.title}"
     expect(document.body.textContent).toContain('Preview — Home')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 2b — secondary-locale preview (M7)
+// ---------------------------------------------------------------------------
+
+describe('PreviewOverlay — secondary-locale fidelity', () => {
+  function localizedPreviewSite() {
+    const settings = structuredClone(DEFAULT_SITE_SETTINGS)
+    settings.localization = {
+      defaultLocale: 'en',
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+      ],
+    }
+    const page = {
+      id: 'page-1',
+      slug: 'index',
+      title: 'Home',
+      rootNodeId: 'root',
+      nodes: {
+        root: { id: 'root', moduleId: 'base.body', props: {}, children: ['t1'], breakpointOverrides: {}, classIds: [] },
+        t1: { id: 't1', moduleId: 'base.text', props: { text: 'Welcome' }, children: [], breakpointOverrides: {}, classIds: [] },
+      },
+      localizations: { de: { tree: { t1: { text: 'Willkommen' } }, sourceHash: 'abcdef0123456789' } },
+    }
+    return makeSite({ name: 'Localized', pages: [page], settings })
+  }
+
+  function srcdoc(): string {
+    render(<PreviewOverlay />)
+    const iframe = document.querySelector('[data-testid="preview-iframe"]') as HTMLIFrameElement | null
+    return iframe?.getAttribute('srcdoc') ?? ''
+  }
+
+  it('shows PRIMARY copy when no secondary locale is active', () => {
+    useEditorStore.setState({
+      site: localizedPreviewSite(),
+      activePageId: 'page-1',
+      activeLocale: null,
+      previewOpen: true,
+    } as Parameters<typeof useEditorStore.setState>[0])
+    const html = srcdoc()
+    expect(html).toContain('Welcome')
+    expect(html).not.toContain('Willkommen')
+  })
+
+  it('shows the LOCALIZED copy when a secondary locale is active', () => {
+    useEditorStore.setState({
+      site: localizedPreviewSite(),
+      activePageId: 'page-1',
+      activeLocale: 'de',
+      previewOpen: true,
+    } as Parameters<typeof useEditorStore.setState>[0])
+    const html = srcdoc()
+    expect(html).toContain('Willkommen')
+    expect(html).not.toContain('Welcome')
   })
 })
 

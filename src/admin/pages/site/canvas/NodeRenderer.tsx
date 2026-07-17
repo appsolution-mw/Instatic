@@ -22,7 +22,7 @@
 import { memo, use, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import type { InlineEditBinding } from '@core/module-engine'
 import { readInlineEditableText, seedInlineEditableContent } from '@modules/base/shared/inlineText'
-import { useEditorStore, selectActiveCanvasPage } from '@site/store/store'
+import { useEditorStore, selectActiveCanvasPage, selectNodeLocaleUntranslated } from '@site/store/store'
 import { resolveProps } from '@core/page-tree'
 import { registry } from '@core/module-engine'
 import type { NodeWrapperProps as NodeWrapperPropsType } from '@core/module-engine'
@@ -74,6 +74,9 @@ export const NodeRenderer = memo(function NodeRenderer({ nodeId }: NodeRendererP
       s.hoveredNodeId === nodeId &&
       (!s.hoveredBreakpointId || s.hoveredBreakpointId === breakpointId),
   )
+  // Secondary-locale untranslated marker — a boolean so per-node memoization
+  // stays clean (only rows whose flag flips re-render). False in primary mode.
+  const isLocaleUntranslated = useEditorStore((s) => selectNodeLocaleUntranslated(s, nodeId))
   // Inline text edit session — true only in the SESSION'S frame. This frame's
   // node becomes the contentEditable surface; every OTHER breakpoint frame
   // keeps previewing the live-updating text normally.
@@ -258,6 +261,7 @@ export const NodeRenderer = memo(function NodeRenderer({ nodeId }: NodeRendererP
     ...(isSelected ? { 'data-canvas-selected': 'true' as const } : {}),
     ...(inlineStyle ? { style: inlineStyle } : {}),
     ...(isHovered && !isSelected ? { 'data-hovered': 'true' as const } : {}),
+    ...(isLocaleUntranslated ? { 'data-locale-untranslated': 'true' as const } : {}),
     onPointerDownCapture: (e) => {
       if (!shouldSuppressAuthoredFormControlEvent(e.target, e.currentTarget)) return
       e.preventDefault()

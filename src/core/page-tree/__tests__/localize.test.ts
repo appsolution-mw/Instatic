@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Page } from '../page'
 import { localizePage, localizedPageSlug, localizedRowSlug, localizeCells } from '../localize'
+import { localizedPageSlugDuplicateError } from '../slugs'
 import { parseRowLocalizations } from '../localizations'
 
 function makePage(): Page {
@@ -58,6 +59,35 @@ describe('localizedPageSlug', () => {
     const page = makePage()
     page.localizations = { en: { slug: '' } }
     expect(localizedPageSlug(page, 'en', false)).toBe('ueber-uns')
+  })
+})
+
+describe('localizedPageSlugDuplicateError', () => {
+  const bare = (id: string, slug: string, deSlug?: string): Page => ({
+    id, slug, title: id, rootNodeId: 'r', nodes: {},
+    ...(deSlug !== undefined ? { localizations: { de: { slug: deSlug } } } : {}),
+  } as Page)
+
+  test('flags a collision with another page inheriting its primary slug', () => {
+    const pages = [bare('a', 'home'), bare('b', 'kontakt')]
+    // Page A wants the de slug "kontakt"; page B has no de override, so its
+    // effective de slug IS "kontakt" — a collision.
+    expect(localizedPageSlugDuplicateError('kontakt', pages, 'a', 'de')).not.toBeNull()
+  })
+
+  test('flags a collision with another page\'s explicit de override', () => {
+    const pages = [bare('a', 'home'), bare('b', 'contact', 'kontakt')]
+    expect(localizedPageSlugDuplicateError('kontakt', pages, 'a', 'de')).not.toBeNull()
+  })
+
+  test('returns null when the localized slug is unique in the locale', () => {
+    const pages = [bare('a', 'home'), bare('b', 'contact', 'kontakt')]
+    expect(localizedPageSlugDuplicateError('startseite', pages, 'a', 'de')).toBeNull()
+  })
+
+  test('excludes the page being edited (its own effective slug is not a collision)', () => {
+    const pages = [bare('a', 'home', 'startseite'), bare('b', 'contact')]
+    expect(localizedPageSlugDuplicateError('startseite', pages, 'a', 'de')).toBeNull()
   })
 })
 

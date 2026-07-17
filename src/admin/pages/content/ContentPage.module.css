@@ -270,6 +270,11 @@
  * CellEditorRenderer. The label style is scoped to the DIRECT child span —
  * the cell editors nest their own spans (media filename, relation display)
  * that must keep their own styling. */
+.localeHint {
+    color: var(--text-subtle);
+    font-size: var(--text-xs);
+}
+
 .customField {
     display: grid;
     gap: var(--space-s);

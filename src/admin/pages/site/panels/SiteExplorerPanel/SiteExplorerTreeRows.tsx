@@ -16,6 +16,13 @@ import {
 import type { SiteExplorerSectionId } from '@core/page-tree'
 import type { SiteExplorerTreeFolder, SiteExplorerTreeItem } from './siteExplorerModel'
 import type { SiteExplorerDragData, SiteExplorerDropData, SiteExplorerDropPosition } from './useSiteExplorerDnd'
+import {
+  useEditorStore,
+  selectPageTranslationStatus,
+  selectActiveSecondaryLocaleLabel,
+} from '@site/store/store'
+import { TranslationStatusChip } from './TranslationStatusChip'
+import { describeTranslationStatus } from './translationStatusBadge'
 import styles from './SiteExplorerPanel.module.css'
 
 interface ExplorerFolderRowProps {
@@ -183,6 +190,22 @@ export function ExplorerItemRow<TTarget>({
   onKeyDown,
   dropPosition,
 }: ExplorerItemRowProps<TTarget>) {
+  // Translation badge state (pages section only, `statusPageId` set). Resolved
+  // here — not inside the chip — because the row's Button carries an explicit
+  // `aria-label`, which prunes its subtree from the accessible name: a label on
+  // the chip span alone would be unreachable. Subscribing per row (rather than
+  // through the panel's `site` snapshot) keeps a bare locale switch — which
+  // changes `activeLocale` but not `site` — flipping the badge; the selector is
+  // memoized per page identity so each subscription is a primitive comparison.
+  const translationStatus = useEditorStore((s) =>
+    item.statusPageId !== undefined ? selectPageTranslationStatus(s, item.statusPageId) : null,
+  )
+  const localeLabel = useEditorStore(selectActiveSecondaryLocaleLabel)
+  const translationBadge = describeTranslationStatus(translationStatus, localeLabel)
+  const ariaLabel = translationBadge
+    ? `${item.ariaLabel} — ${lowerFirst(translationBadge.description)}`
+    : item.ariaLabel
+
   const draggable = useDraggable({
     id: `site-explorer-drag-item:${sectionId}:${item.id}`,
     disabled: item.pinned === true || renameActive,
@@ -227,7 +250,7 @@ export function ExplorerItemRow<TTarget>({
       {...(item.pinned || renameActive ? undefined : draggable.attributes)}
       {...(item.pinned || renameActive ? undefined : draggable.listeners)}
       role="treeitem"
-      aria-label={item.ariaLabel}
+      aria-label={ariaLabel}
       aria-selected={selected}
       aria-level={depth + 1}
       data-pinned={item.pinned ? 'true' : undefined}
@@ -249,7 +272,7 @@ export function ExplorerItemRow<TTarget>({
           size="sm"
           align="start"
           className={styles.treeRowButton}
-          aria-label={item.ariaLabel}
+          aria-label={ariaLabel}
           aria-current={item.active ? 'page' : undefined}
           onClick={(event) => onOpen(item, event)}
           onContextMenu={(event) => onContextMenu(item, event)}
@@ -272,12 +295,18 @@ export function ExplorerItemRow<TTarget>({
           <TreeIconSlot icon={item.icon} iconSize={12} />
           <TreeLabelGroup>
             <TreeLabel>{item.label}</TreeLabel>
+            {translationBadge && <TranslationStatusChip {...translationBadge} />}
             {item.meta && <TreeMeta>{item.meta}</TreeMeta>}
           </TreeLabelGroup>
         </Button>
       )}
     </TreeRow>
   )
+}
+
+/** "Not translated into X" → "not translated into X" for mid-sentence use. */
+function lowerFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1)
 }
 
 interface InlineRenameInputProps {

@@ -157,10 +157,11 @@ const BUDGETS: ChunkBudget[] = [
 
   {
     prefix: 'ContentPage-',
-    maxBytes: 90_000,
+    maxBytes: 100_000,
     rationale:
-      'content workspace route after Tiptap/LiveCanvas lazy split. Current ' +
-      '~81 KB raw / ~27 KB gzipped.',
+      'content workspace route after Tiptap/LiveCanvas lazy split, plus the ' +
+      'per-locale entry editor (locale resolution + row translation overlay). ' +
+      'Current ~94 KB raw / ~33 KB gzipped.',
   },
 
   {

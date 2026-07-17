@@ -58,6 +58,8 @@ export function createLifecycleActions({
         // the prior site and would cause `mutateActiveTree` to silently no-op
         // (early-return) when the VC id is not present in the new site.
         state.activeDocument = null
+        // A fresh site always opens in the primary language.
+        state.activeLocale = null
         state._historyPast = []
         state._historyFuture = []
         state._historyCoalesceKey = null
@@ -89,6 +91,8 @@ export function createLifecycleActions({
         state.activePageId = (findHomePage(site.pages) ?? site.pages[0])?.id ?? null
         // Reset activeDocument — see createSite for rationale.
         state.activeDocument = null
+        // Load always starts in the primary language (see createSite).
+        state.activeLocale = null
         state._historyPast = []
         state._historyFuture = []
         state._historyCoalesceKey = null
@@ -107,6 +111,7 @@ export function createLifecycleActions({
         state.activePageId = null
         // Reset activeDocument — without a site there can be no active doc.
         state.activeDocument = null
+        state.activeLocale = null
         clearCanvasSelectionDraft(state)
         state._historyPast = []
         state._historyFuture = []

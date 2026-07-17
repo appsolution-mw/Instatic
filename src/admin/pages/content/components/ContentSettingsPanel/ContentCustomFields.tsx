@@ -15,6 +15,10 @@ interface ContentCustomFieldsProps {
   /** Draft values of the custom fields, keyed by field id. */
   customCells: DataRowCells
   readOnly: boolean
+  /** True while a secondary locale is active — non-translatable fields lock. */
+  isSecondaryLocale?: boolean
+  /** Whether a field holds translatable copy (text-like). */
+  isTranslatableField?: (field: DataField) => boolean
   onCustomCellChange: (fieldId: string, value: unknown) => void
 }
 
@@ -34,6 +38,8 @@ export function ContentCustomFields({
   tables,
   customCells,
   readOnly,
+  isSecondaryLocale = false,
+  isTranslatableField,
   onCustomCellChange,
 }: ContentCustomFieldsProps) {
   const [relationPickerFieldId, setRelationPickerFieldId] = useState<string | null>(null)
@@ -52,26 +58,33 @@ export function ContentCustomFields({
 
   return (
     <>
-      {fields.map((field) => (
-        <div key={field.id} className={styles.customField} data-testid={`content-custom-field-${field.id}`}>
-          <span>{field.label}</span>
-          {field.description && <small>{field.description}</small>}
-          <CellEditorRenderer
-            field={field}
-            value={customCells[field.id] ?? emptyCellValue(field)}
-            onChange={(next) => onCustomCellChange(field.id, next)}
-            context="detail"
-            readOnly={readOnly}
-            rowId={entryId}
-            resolveRelationTarget={resolveRelationRow}
-            onOpenPicker={
-              field.type === 'relation'
-                ? () => setRelationPickerFieldId(field.id)
-                : undefined
-            }
-          />
-        </div>
-      ))}
+      {fields.map((field) => {
+        // In a secondary locale, only text-like fields are translatable; the
+        // rest lock (shown read-only with the primary value for context).
+        const fieldTranslatable = isTranslatableField ? isTranslatableField(field) : true
+        const localeLocked = isSecondaryLocale && !fieldTranslatable
+        return (
+          <div key={field.id} className={styles.customField} data-testid={`content-custom-field-${field.id}`}>
+            <span>{field.label}</span>
+            {field.description && <small>{field.description}</small>}
+            {localeLocked && <small>Not translatable — edit in the primary language.</small>}
+            <CellEditorRenderer
+              field={field}
+              value={customCells[field.id] ?? emptyCellValue(field)}
+              onChange={(next) => onCustomCellChange(field.id, next)}
+              context="detail"
+              readOnly={readOnly || localeLocked}
+              rowId={entryId}
+              resolveRelationTarget={resolveRelationRow}
+              onOpenPicker={
+                field.type === 'relation'
+                  ? () => setRelationPickerFieldId(field.id)
+                  : undefined
+              }
+            />
+          </div>
+        )
+      })}
 
       <RelationPickerDialog
         open={relationPickerField !== null}
