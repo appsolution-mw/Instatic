@@ -25,6 +25,7 @@ import { createDataRow } from '../../../repositories/data/rows/mutations'
 import { getDataRow } from '../../../repositories/data/rows/read'
 import { createCredentialForUser } from '../../../ai/credentials/store'
 import { setDefaultForScope } from '../../../ai/defaults/store'
+import { createEditorBridgeStream } from '../../../ai/mcp/editorBridge'
 import { buildPostTypeDefaultFields } from '@core/data/fields'
 import { DEFAULT_SITE_SETTINGS } from '@core/page-tree'
 import type { CoreCapability } from '../../../auth/capabilities'
@@ -278,6 +279,50 @@ describe('translate endpoint — locale + target validation', () => {
     expect(res?.status).toBe(400)
   })
 
+  it("row-kind targeting a PAGES row is rejected — closes the kind-swap authorization escape", async () => {
+    // A caller with only ROW_WRITE_CAPS must not reach a page by declaring its
+    // row id as kind:'row' (that would bypass the per-kind capability gate).
+    const roleId = await seedRole(db, 'rows-only-3', ['ai.tools.write', 'content.edit.any'])
+    const token = await seedUserSession(db, roleId)
+    await seedPage(db)
+    // A configured content default + stub proves the rejection is the table
+    // guard, not an accidental not-configured 400.
+    await setScopeDefault(db, 'content')
+    stubItems([{ id: 'cell:title', text: 'Hallo' }])
+    const res = await handleTranslateRoutes(
+      postTranslate(token, { target: { kind: 'row', id: 'page-1' }, locale: 'de', mode: 'all', apply: 'server' }),
+      db,
+    )
+    expect(res?.status).toBe(400)
+    const json = (await res!.json()) as { error: string; code?: string }
+    expect(json.code).not.toBe('ai_not_configured')
+    expect(calls.length).toBe(0) // rejected before any model call
+    // Nothing was written.
+    const stored = await getDataRow(db, 'page-1')
+    expect(stored?.localizations).toBeUndefined()
+  })
+
+  it('row-kind targeting a components/layouts row is rejected', async () => {
+    const roleId = await seedRole(db, 'full-h', FULL_CAPS)
+    const token = await seedUserSession(db, roleId)
+    await createDataRow(db, {
+      id: 'vc-1',
+      tableId: 'components',
+      cells: { name: 'Card' },
+      slug: 'card',
+    })
+    await setScopeDefault(db, 'content')
+    stubItems([{ id: 'cell:name', text: 'Karte' }])
+    const res = await handleTranslateRoutes(
+      postTranslate(token, { target: { kind: 'row', id: 'vc-1' }, locale: 'de', mode: 'all', apply: 'return' }),
+      db,
+    )
+    expect(res?.status).toBe(400)
+    const json = (await res!.json()) as { error: string; code?: string }
+    expect(json.code).not.toBe('ai_not_configured')
+    expect(calls.length).toBe(0)
+  })
+
   it('404 when the target row does not exist', async () => {
     const roleId = await seedRole(db, 'full-c', FULL_CAPS)
     const token = await seedUserSession(db, roleId)
@@ -397,6 +442,83 @@ describe('translate endpoint — server mode', () => {
     expect(json.stats.skippedExisting).toBe(2)
     expect(calls.length).toBe(0) // no model call
     expect(await rowSeq(db, 'page-1')).toBe(seqBefore) // no write
+  })
+})
+
+// ---------------------------------------------------------------------------
+// open-workspace guard
+// ---------------------------------------------------------------------------
+
+describe('translate endpoint — open-workspace guard for server apply', () => {
+  it("409 when the acting user's matching workspace bridge is open; return mode unaffected; works after close", async () => {
+    const roleId = await seedRole(db, 'full-ws', FULL_CAPS)
+    // First user in a fresh db is always 'u_0' (userSeq resets in beforeEach).
+    const token = await seedUserSession(db, roleId)
+    await seedPage(db)
+    await setScopeDefault(db, 'site')
+    stubItems([{ id: 'node:h1:text', text: 'Hallo' }])
+
+    // Open the u_0 SITE workspace bridge (page targets map to the site scope).
+    const ac = new AbortController()
+    createEditorBridgeStream('u_0', 'site', ac.signal)
+    try {
+      const denied = await handleTranslateRoutes(
+        postTranslate(token, { target: { kind: 'page', id: 'page-1' }, locale: 'de', mode: 'all', apply: 'server' }),
+        db,
+      )
+      expect(denied?.status).toBe(409)
+      const deniedJson = (await denied!.json()) as { error: string; code?: string }
+      expect(deniedJson.code).toBe('workspace_open')
+      // Nothing was written.
+      expect((await getDataRow(db, 'page-1'))?.localizations).toBeUndefined()
+
+      // Return mode is the intended path while the workspace is open.
+      const returned = await handleTranslateRoutes(
+        postTranslate(token, { target: { kind: 'page', id: 'page-1' }, locale: 'de', mode: 'all', apply: 'return' }),
+        db,
+      )
+      expect(returned?.status).toBe(200)
+    } finally {
+      ac.abort()
+    }
+
+    // Bridge closed → server apply proceeds.
+    const applied = await handleTranslateRoutes(
+      postTranslate(token, { target: { kind: 'page', id: 'page-1' }, locale: 'de', mode: 'all', apply: 'server' }),
+      db,
+    )
+    expect(applied?.status).toBe(200)
+    expect((await getDataRow(db, 'page-1'))?.localizations?.de).toBeDefined()
+  })
+
+  it('row targets check the CONTENT scope bridge (a site bridge does not block them)', async () => {
+    const roleId = await seedRole(db, 'full-ws2', FULL_CAPS)
+    const token = await seedUserSession(db, roleId)
+    await seedRowInTable(db)
+    await setScopeDefault(db, 'content')
+    stubItems([{ id: 'cell:title', text: 'Hallo' }])
+
+    const siteAc = new AbortController()
+    const contentAc = new AbortController()
+    createEditorBridgeStream('u_0', 'site', siteAc.signal)
+    try {
+      // Site bridge open, content bridge closed → row server-apply is allowed.
+      const ok = await handleTranslateRoutes(
+        postTranslate(token, { target: { kind: 'row', id: 'row-1' }, locale: 'de', mode: 'all', apply: 'server' }),
+        db,
+      )
+      expect(ok?.status).toBe(200)
+
+      createEditorBridgeStream('u_0', 'content', contentAc.signal)
+      const denied = await handleTranslateRoutes(
+        postTranslate(token, { target: { kind: 'row', id: 'row-1' }, locale: 'de', mode: 'all', apply: 'server' }),
+        db,
+      )
+      expect(denied?.status).toBe(409)
+    } finally {
+      siteAc.abort()
+      contentAc.abort()
+    }
   })
 })
 

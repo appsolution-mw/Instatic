@@ -38,9 +38,10 @@ import { badRequest, jsonResponse, readValidatedBody } from '../../http'
 import { getDataRow, getDataTable } from '../../repositories/data'
 import { getDraftSite } from '../../repositories/site'
 import { resolveSiteLocales, LocaleContentOverrideSchema } from '@core/page-tree'
-import { pageFromRow } from '../../../src/core/data/pageFromRow'
+import { pageFromRow } from '@core/data/pageFromRow'
 import { translatePage, translateRow, applyTranslationPatch, type TranslateResult } from '../../ai/translate'
 import { AiNotConfiguredError, AiStructuredCallError } from '../../ai/structured'
+import { hasEditorBridge } from '../../ai/mcp/editorBridge'
 import { CMS_API_PREFIX } from './shared'
 
 // Mirrors `update_page_content` (SITE_CONTENT_CAPS in tools/site/writeTools.ts).
@@ -114,6 +115,30 @@ export async function handleTranslateRoutes(req: Request, db: DbClient): Promise
   const row = await getDataRow(db, body.target.id)
   if (!row) return jsonResponse({ error: 'Translation target not found' }, { status: 404 })
 
+  // Open-workspace guard for headless writes. The live editor workspace is the
+  // single source of truth for edits: with live-sync reconciliation not yet
+  // built, an open workspace's next save would clobber a server-written
+  // translation (the site-document handler's phase-3 comment marks that save as
+  // the future live-sync emission point). So when the ACTING user's matching
+  // workspace bridge is open (page → site, row → content), reject server apply
+  // and direct them to return mode. OTHER users' open workspaces remain a known
+  // hazard until live-sync lands — the same hazard every headless write (bulk
+  // runs included) shares.
+  if (body.apply === 'server') {
+    const workspaceScope = body.target.kind === 'page' ? 'site' : 'content'
+    if (hasEditorBridge(user.id, workspaceScope)) {
+      return jsonResponse(
+        {
+          error:
+            'Your editor workspace is open — apply the translation in the editor ' +
+            "(apply: 'return') so your unsaved work is not overwritten.",
+          code: 'workspace_open',
+        },
+        { status: 409 },
+      )
+    }
+  }
+
   try {
     let result: TranslateResult
     if (body.target.kind === 'page') {
@@ -131,6 +156,18 @@ export async function handleTranslateRoutes(req: Request, db: DbClient): Promise
     } else {
       const table = await getDataTable(db, row.tableId)
       if (!table) return jsonResponse({ error: 'Translation target not found' }, { status: 404 })
+      // Structural system tables (pages / components / layouts — system tables
+      // that are not editorial post types, the same rule as
+      // `isBuiltInValueLocked`) are NOT content rows. Without this guard a
+      // caller holding only ROW_WRITE_CAPS could reach a page by declaring its
+      // row id as `kind: 'row'`, bypassing the per-kind capability gate above.
+      if (table.system && table.kind !== 'postType') {
+        return badRequest(
+          table.id === PAGES_TABLE_ID
+            ? `Row "${body.target.id}" is a page — use target kind "page"`
+            : `Rows of the "${table.slug}" system table cannot be translated`,
+        )
+      }
       result = await translateRow(db, {
         cells: row.cells,
         slug: row.slug,
