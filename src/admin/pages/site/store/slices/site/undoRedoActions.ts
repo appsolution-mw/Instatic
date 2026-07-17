@@ -10,6 +10,7 @@
  */
 
 import { apply } from 'mutative'
+import type { Page } from '@core/page-tree'
 import { clonePackageJson } from '@core/site-dependencies/manifest'
 import { cloneSiteRuntimeConfig } from '@core/site-runtime'
 import { pruneCanvasSelectionDraft } from '../selectionSlice'
@@ -18,13 +19,50 @@ import type { SiteSlice, SiteSliceHelpers } from './types'
 
 type UndoRedoActions = Pick<SiteSlice, 'undo' | 'redo'>
 
+/**
+ * Preserve the "translations were cleared" signal across undo/redo.
+ *
+ * The locale-override write layer distinguishes `page.localizations === {}`
+ * (explicit clear → the save overwrites the stored column to empty) from
+ * `undefined` (never had translations → the save omits the column). The FIRST
+ * override write on a page CREATES the `localizations` key, so Mutative's
+ * inverse patch for that write REMOVES the key on undo — collapsing a cleared
+ * page back to `undefined`. If the page had already been saved with a
+ * translation, the next save would then omit the column and the stored (stale)
+ * map would resurrect the removed translations (the same class of bug the
+ * `pruneLocaleOverride` `{}` fix closes for the direct-clear path).
+ *
+ * This normaliser re-asserts the invariant "a page that had `localizations`
+ * before this history step keeps at least `{}`": for any page whose bag was
+ * defined in `previous` but is absent in `restored`, it re-seeds `{}`. Returns
+ * the same array reference when nothing needs coercing so unrelated undo/redo
+ * steps stay reference-stable. Never mutates `restored` (autoFreeze is on).
+ */
+function retainClearedLocalizations(restored: Page[], previous: readonly Page[]): Page[] {
+  const hadLocalizations = new Set<string>()
+  for (const page of previous) {
+    if (page.localizations !== undefined) hadLocalizations.add(page.id)
+  }
+  let changed = false
+  const next = restored.map((page) => {
+    if (page.localizations === undefined && hadLocalizations.has(page.id)) {
+      changed = true
+      return { ...page, localizations: {} }
+    }
+    return page
+  })
+  return changed ? next : restored
+}
+
 export function createUndoRedoActions({ get, set }: SiteSliceHelpers): UndoRedoActions {
   return {
     undo: () => {
       const { _historyPast, site } = get()
       if (_historyPast.length === 0 || !site) return
       const entry = _historyPast[_historyPast.length - 1]!
-      const restored = apply(site, entry.inverse)
+      const applied = apply(site, entry.inverse)
+      const restoredPages = retainClearedLocalizations(applied.pages, site.pages)
+      const restored = restoredPages === applied.pages ? applied : { ...applied, pages: restoredPages }
       const packageJson = clonePackageJson(restored.packageJson)
       const siteRuntime = cloneSiteRuntimeConfig(restored.runtime)
       // Undo changes the same paths the original mutation did — the restored
@@ -56,7 +94,9 @@ export function createUndoRedoActions({ get, set }: SiteSliceHelpers): UndoRedoA
       const { _historyFuture, site } = get()
       if (_historyFuture.length === 0 || !site) return
       const entry = _historyFuture[_historyFuture.length - 1]!
-      const restored = apply(site, entry.forward)
+      const applied = apply(site, entry.forward)
+      const restoredPages = retainClearedLocalizations(applied.pages, site.pages)
+      const restored = restoredPages === applied.pages ? applied : { ...applied, pages: restoredPages }
       const packageJson = clonePackageJson(restored.packageJson)
       const siteRuntime = cloneSiteRuntimeConfig(restored.runtime)
       // Redo re-applies the mutation's paths — mark the replayed pages/VCs

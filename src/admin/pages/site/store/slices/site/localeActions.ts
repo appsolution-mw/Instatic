@@ -9,9 +9,16 @@
  *
  * Pruning rule: an override object that carries no content — no slug, no cells,
  * no non-empty `tree`, no SEO key — is dropped entirely (its `sourceHash` alone
- * is meaningless once the content is gone). An emptied `localizations` object is
- * removed from the page; per P2-1 a page with no `localizations` persists as
- * "no translations", so this is the correct clear.
+ * is meaningless once the content is gone). When the last locale entry is
+ * dropped, the `localizations` bag is kept as an empty `{}` — NOT deleted.
+ *
+ * Why `{}` and not `delete`: the site-document save layer treats an omitted
+ * `localizations` (`undefined`) as "leave the stored column untouched" and an
+ * explicit `{}` as "clear it". A page that once had translations and just had
+ * its last one cleared MUST persist that clear, or the stored (stale) map
+ * survives the save and resurrects the removed translations on the next reload
+ * and in publish. `{}` is the explicit-clear signal; `undefined` stays reserved
+ * for pages that never carried a translation (omit → untouched).
  */
 
 import { normalizePageSlug } from '@core/page-tree'
@@ -45,7 +52,9 @@ function pruneLocaleOverride(page: Page, locale: string): void {
     delete entry.seo
   }
   if (isOverrideEmpty(entry)) delete page.localizations[locale]
-  if (Object.keys(page.localizations).length === 0) delete page.localizations
+  // Intentionally keep an emptied bag as `{}` (never `delete`): `{}` is the
+  // save layer's explicit-clear signal, whereas a missing key omits the column
+  // and leaves the stored (now-stale) map in place — see the module header.
 }
 
 export function createLocaleActions(helpers: SiteSliceHelpers): LocaleActions {

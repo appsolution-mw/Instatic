@@ -317,12 +317,26 @@ describe('undo/redo of a redirected write', () => {
     expect(page().localizations!.de!.tree!['text-1'].text).toBe('Guten Tag')
   })
 
-  it('undo of the first write removes the locale entry', () => {
+  it('undo of the first write removes the locale entry but keeps a cleared bag', () => {
     loadDe()
     useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
     expect(page().localizations?.de).toBeDefined()
     useEditorStore.getState().undo()
+    // The locale entry is gone…
     expect(page().localizations?.de).toBeUndefined()
+    // …but the bag stays `{}` rather than collapsing to `undefined`. Mutative's
+    // inverse patch would remove the whole key; `retainClearedLocalizations`
+    // re-asserts `{}` so a page that had been saved with a translation gets it
+    // cleared (overwrite) on the next save instead of the stored map surviving.
+    expect(page().localizations).toEqual({})
+  })
+
+  it('redo after that undo restores the override', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    useEditorStore.getState().undo()
+    useEditorStore.getState().redo()
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
   })
 })
 
@@ -337,8 +351,10 @@ describe('resetNodeLocaleOverride', () => {
     expect(page().localizations?.de?.tree?.['text-1']).toBeDefined()
 
     useEditorStore.getState().resetNodeLocaleOverride('text-1')
-    // Only that node was translated, so the whole localizations object prunes away.
-    expect(page().localizations).toBeUndefined()
+    // Only that node was translated, so the last locale entry prunes away — but
+    // the bag is kept as `{}` (explicit-clear signal for the save layer), never
+    // deleted, so a prior-saved translation is actually cleared on the next save.
+    expect(page().localizations).toEqual({})
   })
 
   it('keeps other node overrides when pruning one', () => {
@@ -363,7 +379,8 @@ describe('updateLocaleSlug', () => {
     useEditorStore.getState().updateLocaleSlug('page-1', 'startseite')
     expect(page().localizations?.de?.slug).toBe('startseite')
     useEditorStore.getState().updateLocaleSlug('page-1', '')
-    expect(page().localizations).toBeUndefined()
+    // Cleared to `{}`, not deleted — the save layer needs the explicit-clear bag.
+    expect(page().localizations).toEqual({})
   })
 
   it('stamps sourceHash when a slug-only override creates the locale entry', () => {
@@ -398,7 +415,8 @@ describe('updateLocaleSeo', () => {
     loadDe()
     useEditorStore.getState().updateLocaleSeo('page-1', { title: 'Titel' })
     useEditorStore.getState().updateLocaleSeo('page-1', { title: '' })
-    expect(page().localizations).toBeUndefined()
+    // Cleared to `{}`, not deleted — the save layer needs the explicit-clear bag.
+    expect(page().localizations).toEqual({})
   })
 
   it('stamps sourceHash when an SEO-only override creates the locale entry', () => {
