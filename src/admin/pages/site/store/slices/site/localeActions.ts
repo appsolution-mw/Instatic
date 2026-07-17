@@ -152,6 +152,21 @@ export function createLocaleActions(helpers: SiteSliceHelpers): LocaleActions {
     },
 
     applyLocaleOverridePatch: (pageId, locale, patch) => {
+      // Inline-edit collision guard: the translate request is async, so a
+      // contentEditable session may have opened on a node/prop this patch is
+      // about to overwrite. That session's DOM buffer was seeded PRE-translate;
+      // its next onInput/blur would commit stale text right back over the fresh
+      // translation. Cancel the colliding session first (cancel semantics: its
+      // coalesced typing burst is undone, then the patch lands on the clean
+      // base) — with `activeInlineEdit` null, every late DOM event's
+      // `applyInlineEditValue`/`endInlineEdit` is a no-op (see inlineEditSlice).
+      // Per-node detection: node ids are globally unique, so a nodeId+prop hit
+      // in `patch.tree` IS the colliding session; non-colliding sessions on
+      // other nodes/props survive untouched.
+      const session = get().activeInlineEdit
+      if (session && patch.tree?.[session.nodeId]?.[session.prop] !== undefined) {
+        get().cancelInlineEdit()
+      }
       mutateSite((site) => {
         const page = site.pages.find((p) => p.id === pageId)
         if (!page) return false

@@ -278,6 +278,9 @@ export interface SiteSlice {
    * rule — the patch wins per leaf, untouched keys survive — and lands the
    * patch's `sourceHash` as-is (never re-stamped). Unlike the other locale
    * actions, `locale` is explicit and NOT gated on `activeSecondaryLocale`.
+   * An active inline-edit session colliding with a node/prop in the patch is
+   * cancelled first, so its stale contentEditable buffer can never commit
+   * over the freshly applied translation.
    */
   applyLocaleOverridePatch: (pageId: string, locale: string, patch: LocaleContentOverride) => void
 

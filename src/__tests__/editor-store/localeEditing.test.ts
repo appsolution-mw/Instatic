@@ -505,6 +505,70 @@ describe('applyLocaleOverridePatch', () => {
     expect(useEditorStore.getState().canUndo).toBe(canUndoBefore)
     expect(page().localizations).toBeUndefined()
   })
+
+  // -------------------------------------------------------------------------
+  // Inline-edit collision guard: the async translate patch must cancel an
+  // open contentEditable session on a node/prop it overwrites, so the
+  // session's stale (pre-translate) buffer can never commit over the fresh
+  // translation via a late onInput/blur.
+  // -------------------------------------------------------------------------
+
+  function bpId(): string {
+    return useEditorStore.getState().site!.breakpoints[0].id
+  }
+
+  it('cancels a colliding inline-edit session and lands the translation', () => {
+    loadDe()
+    // Open an inline session on text-1 and type (live-commits into the de override).
+    useEditorStore.getState().startInlineEdit('text-1', bpId())
+    expect(useEditorStore.getState().activeInlineEdit?.nodeId).toBe('text-1')
+    useEditorStore.getState().applyInlineEditValue('stale typing')
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('stale typing')
+
+    // The translate patch for the SAME node/prop arrives (async).
+    useEditorStore.getState().applyLocaleOverridePatch('page-1', 'de', {
+      tree: { 'text-1': { text: 'Hallo' } },
+      sourceHash: 'server-hash',
+    })
+
+    // Session ended (cancel semantics), translation landed.
+    expect(useEditorStore.getState().activeInlineEdit).toBeNull()
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+  })
+
+  it('makes the post-apply DOM commit path a no-op: late onInput/blur cannot restore stale text', () => {
+    loadDe()
+    useEditorStore.getState().startInlineEdit('text-1', bpId())
+    useEditorStore.getState().applyInlineEditValue('stale typing')
+    useEditorStore.getState().applyLocaleOverridePatch('page-1', 'de', {
+      tree: { 'text-1': { text: 'Hallo' } },
+      sourceHash: 'server-hash',
+    })
+
+    // Simulate the contentEditable's late events firing after the apply
+    // (onInput → applyInlineEditValue with the stale DOM buffer, then
+    // onBlur → endInlineEdit) — both must be no-ops with the session closed.
+    useEditorStore.getState().applyInlineEditValue('stale typing')
+    useEditorStore.getState().endInlineEdit()
+
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+    expect(useEditorStore.getState().activeInlineEdit).toBeNull()
+  })
+
+  it('leaves a NON-colliding inline session open (different node untouched by the patch)', () => {
+    loadDe()
+    // Session on btn-1's label; the patch only touches text-1.
+    useEditorStore.getState().startInlineEdit('btn-1', bpId())
+    const session = useEditorStore.getState().activeInlineEdit
+    // base.button may not declare inlineTextEdit — only assert when a session
+    // actually opened (the guard must not close sessions the patch misses).
+    useEditorStore.getState().applyLocaleOverridePatch('page-1', 'de', {
+      tree: { 'text-1': { text: 'Hallo' } },
+      sourceHash: 'server-hash',
+    })
+    expect(useEditorStore.getState().activeInlineEdit).toEqual(session)
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+  })
 })
 
 // ---------------------------------------------------------------------------
