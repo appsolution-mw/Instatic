@@ -195,6 +195,13 @@ export interface NodeWrapperProps {
   'data-canvas-selected'?: 'true'
   'data-hovered'?: 'true'
   /**
+   * Marks a node whose translatable copy has not yet been translated in the
+   * active secondary locale (see `selectNodeLocaleUntranslated`). The canvas
+   * chrome stylesheet tints it achromatically so untranslated content stands out
+   * while a translator works. Absent in primary mode.
+   */
+  'data-locale-untranslated'?: 'true'
+  /**
    * Read-only region markers, spread onto every element of a non-editable
    * composed subtree (`ReadOnlyNodeTree`). The canvas reads the nearest
    * ancestor carrying these to show a "part of X — double-click to edit" hint

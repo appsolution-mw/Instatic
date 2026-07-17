@@ -67,6 +67,44 @@ function isTranslatablePropKey(nodeType: string, propKey: string): boolean {
   return isTranslatableProp(registry.get(nodeType), propKey)
 }
 
+/**
+ * True when a node carries at least one string-valued translatable prop — i.e.
+ * it holds copy a translator would localize. Nodes with no translatable surface
+ * (containers, images, structural wrappers) return `false` and are therefore
+ * never flagged as untranslated. Mirrors the surface `canonicalTranslatableJson`
+ * hashes: only string-valued translatable props count.
+ */
+function nodeHasTranslatableSurface(node: PageNode): boolean {
+  return Object.keys(node.props).some(
+    (key) => typeof node.props[key] === 'string' && isTranslatablePropKey(node.moduleId, key),
+  )
+}
+
+/**
+ * True when `nodeId` should be marked "untranslated" in the canvas: a secondary
+ * locale is active on a page document, the node has a translatable surface, and
+ * the PRIMARY page has no override entry for it yet.
+ *
+ * The override lookup reads the PRIMARY page's `localizations` (never the
+ * overlaid canvas node) so the mark reflects real translation state, not the
+ * copy that `localizePage` merged in. A node whose override was reset (empty
+ * entry pruned away) reverts to untranslated automatically.
+ */
+export function isNodeLocaleUntranslated(
+  state: Pick<EditorStore, 'site' | 'activeDocument' | 'activePageId' | 'activeLocale'>,
+  nodeId: string,
+): boolean {
+  const locale = activeSecondaryLocale(state)
+  if (locale === null) return false
+  const pageId = resolveActivePageId(state)
+  if (!pageId) return false
+  const page = state.site?.pages.find((p) => p.id === pageId)
+  const node = page?.nodes[nodeId]
+  if (!node) return false
+  if (!nodeHasTranslatableSurface(node)) return false
+  return page!.localizations?.[locale]?.tree?.[nodeId] === undefined
+}
+
 /** True when `patch` would change at least one field of `current`. */
 function recordPatchChanges(
   current: Record<string, unknown>,

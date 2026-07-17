@@ -2,7 +2,9 @@ import { create } from 'zustand'
 import { mutative } from 'zustand-mutative'
 import { subscribeWithSelector } from 'zustand/middleware'
 import type { Page } from '@core/page-tree'
+import { localizePage } from '@core/page-tree'
 import { flattenVCToVirtualPage } from '@core/visualComponents'
+import { activeSecondaryLocale, isNodeLocaleUntranslated } from './slices/site/localeGate'
 import type { EditorStore } from './types'
 import { createSiteSlice } from './slices/siteSlice'
 import { createSelectionSlice } from './slices/selectionSlice'
@@ -214,10 +216,26 @@ export const selectRightSidebarExpanded = (s: EditorStore) =>
 /** @internal — module-level WeakMap for stable virtual-page references */
 const _vcVirtualPageCache = new WeakMap<object, Page>()
 
+// Single-slot memo for the secondary-locale canvas overlay. `localizePage`
+// returns a NEW page object whenever an override applies, so without this every
+// NodeRenderer selector sweep would produce a fresh reference and re-render the
+// whole tree. Keying on (primaryPage identity, locale) is complete: the primary
+// page ref changes on ANY mutation (Mutative copy-on-write, incl. localizations
+// which live inside the page), and the locale is the only other input to
+// `localizePage`. A locale switch therefore invalidates the slot immediately —
+// the stale-overlay bug (wrong-language text lingering after a switch) can't
+// occur. Same single-slot rationale as `_activePageCache`: one shared (page,
+// locale) per sweep, so the first caller pays and the rest hit the cache.
+let _localizedCanvasCache: { page: Page; locale: string; localized: Page } | null = null
+
 /**
  * Select the current canvas document as a Page.
  *
- * - activeDocument === null or kind === 'page': returns the active page (same as selectActivePage).
+ * - activeDocument === null or kind === 'page': returns the active page. When a
+ *   secondary locale is active, the page's `localizations[locale]` overrides are
+ *   overlaid onto the tree via `localizePage` so every NodeRenderer previews the
+ *   translated copy. In primary mode the returned reference is byte-identical to
+ *   `selectActivePage` (existing reference-equality expectations must not break).
  * - activeDocument.kind === 'visualComponent': returns a virtual Page built from the VC's rootNode.
  *   The virtual Page is memoised via WeakMap on vc (the whole VC object) so Zustand's Object.is
  *   check passes between renders when the VC has not mutated.
@@ -226,7 +244,20 @@ export const selectActiveCanvasPage = (s: EditorStore): Page | null => {
   const { activeDocument } = s
 
   if (!activeDocument || activeDocument.kind === 'page') {
-    return selectActivePage(s)
+    const page = selectActivePage(s)
+    if (!page) return null
+    const locale = activeSecondaryLocale(s)
+    if (locale === null) return page
+    if (
+      _localizedCanvasCache &&
+      _localizedCanvasCache.page === page &&
+      _localizedCanvasCache.locale === locale
+    ) {
+      return _localizedCanvasCache.localized
+    }
+    const localized = localizePage(page, locale, false)
+    _localizedCanvasCache = { page, locale, localized }
+    return localized
   }
 
   if (activeDocument.kind === 'visualComponent') {
@@ -248,6 +279,17 @@ export const selectActiveCanvasPage = (s: EditorStore): Page | null => {
 
   return null
 }
+
+/**
+ * Select whether `nodeId` should render the "untranslated" marker in the canvas.
+ *
+ * True only when a secondary locale is active on a page document, the node
+ * carries a translatable surface, and the PRIMARY page has no override for it
+ * yet — see `isNodeLocaleUntranslated`. Resolves to a plain boolean so per-node
+ * NodeRenderer memoization stays clean: only rows whose flag flips re-render.
+ */
+export const selectNodeLocaleUntranslated = (s: EditorStore, nodeId: string): boolean =>
+  isNodeLocaleUntranslated(s, nodeId)
 
 /**
  * Select the currently selected PageNode.

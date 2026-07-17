@@ -420,6 +420,17 @@ const CHROME_RULES = `
   text-transform: none;
   white-space: normal;
 }
+
+/* ── Untranslated locale marker ─────────────────────────────────────────────
+ * A node whose translatable copy has no override yet in the active secondary
+ * locale (stamped by NodeRenderer as data-locale-untranslated). The tint is
+ * ACHROMATIC per the design rules — a subtle opacity drop, no hue — so it reads
+ * as "not done yet" without competing with the selection / hover rings (which
+ * are drawn as parent-document overlays, unaffected by this iframe rule).
+ */
+[data-locale-untranslated="true"] {
+  opacity: 0.55;
+}
 `.trim()
 
 export function EditorChromeInjector({ targetDocument, parentDocument }: EditorChromeInjectorProps) {
