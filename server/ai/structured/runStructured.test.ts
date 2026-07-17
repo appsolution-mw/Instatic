@@ -44,7 +44,9 @@ function stubFetch(
   calls = []
   globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
     const u = String(url)
-    if (u.includes('openrouter.ai')) {
+    // The pricing catalogue (GET openrouter.ai/api/v1/models) — NOT the
+    // OpenRouter driver endpoint (/api/v1/responses), which must reach `handler`.
+    if (u.includes('openrouter.ai/api/v1/models')) {
       return new Response(JSON.stringify({ data: [] }), { status: 200 })
     }
     const body =
@@ -119,6 +121,25 @@ async function setCompatDefault(db: DbClient): Promise<string> {
   })
   await setDefaultForScope(db, 'content', cred.id, 'local-model', 'u1')
   return cred.id
+}
+
+async function setOpenRouterDefault(db: DbClient): Promise<string> {
+  const cred = await createCredentialForUser(db, 'u1', {
+    providerId: 'openrouter',
+    authMode: 'apiKey',
+    displayLabel: 'OpenRouter',
+    apiKey: 'sk-or-test',
+  })
+  await setDefaultForScope(db, 'content', cred.id, 'vendor/uncatalogued-model', 'u1')
+  return cred.id
+}
+
+/** OpenAI-Responses tool_call stream (OpenRouter) with a native USD cost. */
+function responsesToolStream(name: string, input: unknown, cost: number): unknown[] {
+  return [
+    { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'c1', name, arguments: JSON.stringify(input) } },
+    { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 6, cost } } },
+  ]
 }
 
 const TranslateSchema = Type.Object({ text: Type.String() })
@@ -217,6 +238,26 @@ describe('runStructured — chat/completions family', () => {
   })
 })
 
+describe('runStructured — native provider cost', () => {
+  it('prefers OpenRouter native costUsd over catalogue pricing for an uncatalogued model', async () => {
+    await setOpenRouterDefault(db)
+    stubFetch(() => sseResponse(responsesToolStream('translate', { text: 'Hola' }, 0.0042)))
+
+    const result = await runStructured(db, {
+      scope: 'content',
+      tool: translateTool,
+      user: 'Hello',
+      actorUserId: 'u1',
+    })
+
+    expect(result.output).toEqual({ text: 'Hola' })
+    // The pricing catalogue is stubbed empty, so 0.0042 can only be the
+    // driver-native cost — catalogue pricing would have recorded 0.
+    expect(result.costUsd).toBe(0.0042)
+    expect(result.usage.promptTokens).toBe(12)
+  })
+})
+
 describe('runStructured — validation retry', () => {
   it('retries once with a corrective message when the first output is invalid', async () => {
     await setCompatDefault(db)
@@ -240,6 +281,36 @@ describe('runStructured — validation retry', () => {
     expect(retryBody).toContain('translate')
   })
 
+  it('Anthropic retry merges the corrective turn into one protocol-valid user message', async () => {
+    await setAnthropicDefault(db)
+    stubFetch((_url, _body, index) =>
+      index === 0
+        ? sseResponse(anthropicToolStream('translate', { text: 123 })) // invalid: text must be string
+        : sseResponse(anthropicToolStream('translate', { text: 'Hola' })),
+    )
+
+    const result = await runStructured(db, {
+      scope: 'content',
+      tool: translateTool,
+      user: 'Hello',
+      actorUserId: 'u1',
+    })
+
+    expect(result.output).toEqual({ text: 'Hola' })
+    expect(calls.length).toBe(2)
+
+    // Anthropic requires strictly alternating user/assistant turns and pairs
+    // every tool_use with a tool_result. The retry history is [user, user
+    // corrective] — mapHistory's pushUserContent MUST merge the two adjacent
+    // user turns into ONE message, and no dangling tool_use may appear.
+    const retryMessages = calls[1]!.body!.messages as { role: string; content: { type: string; text?: string }[] }[]
+    expect(retryMessages.length).toBe(1)
+    expect(retryMessages[0]!.role).toBe('user')
+    const blockTypes = retryMessages[0]!.content.map((b) => b.type)
+    expect(blockTypes).toEqual(['text', 'text'])
+    expect(retryMessages[0]!.content[1]!.text).toContain('translate')
+  })
+
   it('throws AiStructuredCallError when still invalid after the retry', async () => {
     await setCompatDefault(db)
     stubFetch(() => sseResponse(chatToolStream('translate', { text: 123 })))
@@ -257,7 +328,7 @@ describe('runStructured — provider failure', () => {
   it('throws AiStructuredCallError on an HTTP error response', async () => {
     await setCompatDefault(db)
     globalThis.fetch = (async (url: unknown) => {
-      if (String(url).includes('openrouter.ai')) {
+      if (String(url).includes('openrouter.ai/api/v1/models')) {
         return new Response(JSON.stringify({ data: [] }), { status: 200 })
       }
       return new Response('nope', { status: 500 })

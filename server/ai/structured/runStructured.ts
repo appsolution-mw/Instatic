@@ -47,8 +47,13 @@ export interface StructuredUsage {
 export interface StructuredResult<T> {
   readonly output: T
   readonly usage: StructuredUsage
-  /** USD cost from the live price catalogue; 0 when the model is uncatalogued or free. */
-  readonly costUsd: number | null
+  /**
+   * USD cost of the call. Driver-supplied native cost wins (OpenRouter reports
+   * per-call USD); otherwise priced from the live catalogue via `resolveCostUsd`,
+   * which records 0 for free (Ollama) or uncatalogued models — the same
+   * semantics the streaming persister applies to chat turns.
+   */
+  readonly costUsd: number
   readonly credentialId: string
   readonly modelId: string
 }
@@ -142,12 +147,17 @@ export async function runStructured<S extends TSchema>(
   })
 
   const usage = { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }
+  // Native per-call USD cost, when the provider reports it (OpenRouter). Summed
+  // across the retry attempt like the tokens; wins over catalogue pricing below,
+  // mirroring the streaming persister's `usage.costUsd ?? resolveCostUsd(...)`.
+  let nativeCostUsd: number | undefined
   const accumulate = (turn: TurnUsage | null): void => {
     if (!turn) return
     usage.promptTokens += turn.promptTokens
     usage.completionTokens += turn.completionTokens
     usage.cacheReadTokens += turn.cacheReadTokens ?? 0
     usage.cacheCreationTokens += turn.cacheCreationTokens ?? 0
+    if (turn.costUsd != null) nativeCostUsd = (nativeCostUsd ?? 0) + turn.costUsd
   }
 
   // Up to two attempts: the initial forced call, then one corrective retry when
@@ -207,7 +217,7 @@ export async function runStructured<S extends TSchema>(
     throw new AiStructuredCallError(reason, message)
   }
 
-  const costUsd = await resolveCostUsd(db, record.providerId, def.modelId, usage)
+  const costUsd = nativeCostUsd ?? await resolveCostUsd(db, record.providerId, def.modelId, usage)
 
   await createAuditEvent(db, {
     actorUserId,
