@@ -70,13 +70,21 @@ export { resolveSiteLocales, getDefaultLocaleCode, parseSiteSettings } from './s
 export { localizePage, localizedPageSlug, localizedRowSlug, localizedSeo, localizeCells, hasLocaleTranslation } from './localize'
 export {
   canonicalTranslatableJson,
+  collectTranslatableSurface,
   translatableSourceHash,
   canonicalTranslatableRowJson,
+  collectTranslatableRowSurface,
   translatableRowSourceHash,
   translationStatusFor,
   translationStatusForRow,
 } from './translationStatus'
-export type { TranslationStatus, IsTranslatableProp, IsTranslatableField } from './translationStatus'
+export type {
+  TranslationStatus,
+  IsTranslatableProp,
+  IsTranslatableField,
+  TranslatableSurface,
+  TranslatableRowSurface,
+} from './translationStatus'
 
 // Condition helpers
 export { conditionId, conditionLabel, makeConditionDef, parseConditions } from './condition'
