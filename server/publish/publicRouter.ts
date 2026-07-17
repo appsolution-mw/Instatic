@@ -80,7 +80,7 @@ import type { PublishedPageSnapshot } from '../repositories/publish'
 import type { PublishedDataRow } from '@core/data/schemas'
 import type { Page, ResolvedLocale, RowLocalizations, SiteDocument, SiteSettings } from '@core/page-tree'
 import { isTemplatePage, resolveNotFoundTemplate } from '@core/templates'
-import { DEFAULT_SITE_SETTINGS, resolveSiteLocales } from '@core/page-tree'
+import { DEFAULT_SITE_SETTINGS, localizedPageSlug, resolveSiteLocales } from '@core/page-tree'
 import {
   getDataRowRedirectByRoute,
   getPublishedDataRowByRoute,
@@ -96,7 +96,7 @@ import {
 import { NOT_FOUND_ARTEFACT_URL_PATH, readArtefact } from './staticArtefact'
 import { getOrRender, peek } from './renderCache'
 import { getLatestSnapshotForVersion, peekLatestSnapshotForVersion } from './publishedSnapshotCache'
-import { getPublishVersion } from './publishState'
+import { getPublishVersion, registerVersionedCacheReset } from './publishState'
 import { canonicalRenderQuery } from './loopPrefetch'
 import { resolveRequestLocale } from './localeRouting'
 
@@ -157,68 +157,135 @@ function siteLocales(settings: SiteSettings | undefined): ResolvedLocale[] {
   return resolveSiteLocales(settings ?? DEFAULT_SITE_SETTINGS)
 }
 
-/** True when `localizations` carries any entry at all for `localeCode` — i.e.
- * the page/row has been translated into this locale (whatever the entry
- * contains — a slug override, cell overrides, or both). A primary-slug
- * fallback match only applies to content with NO entry at all: once a page
- * is translated, its old primary slug is no longer a valid alias for it
- * under this locale — only the translated slug (or another, genuinely
- * untranslated page whose primary slug happens to match) is. */
+/** True when `localizations` carries any entry at all for `localeCode` — the
+ * page/row has been translated into this locale in SOME form: a slug
+ * override, content (tree/cell) overrides, SEO, or any combination. This is
+ * the input to the `fallback: 'hide'` policy, which hides only content with
+ * NO entry at all — a content-only translation (entry without a slug
+ * override) still counts as translated and is served at its primary slug. */
 function hasLocaleEntry(localizations: RowLocalizations | undefined, localeCode: string): boolean {
   return localizations?.[localeCode] !== undefined
 }
 
+/** The explicit, non-empty translated slug for `localeCode`, or null when the
+ * entry is absent or carries no slug override (content-only translation). */
+function explicitLocaleSlug(localizations: RowLocalizations | undefined, localeCode: string): string | null {
+  const slug = localizations?.[localeCode]?.slug
+  return typeof slug === 'string' && slug.trim() !== '' ? slug : null
+}
+
 /**
- * Locate the page a secondary locale's URL resolves to.
+ * Locate the page a secondary locale's URL resolves to. Two passes:
  *
- * A translated slug always wins over a page whose PRIMARY slug happens to
- * match the requested inner path — otherwise translating one page's slug to
- * match another page's primary slug would silently steal that page's URL.
- * The primary-slug scan itself only considers pages with no translation
- * entry for this locale at all (see `hasLocaleEntry`) — a page translated to
- * a DIFFERENT slug is reachable only at that slug, never at its old primary
- * one. `fallback: true` means the match is a genuinely untranslated page;
- * callers apply the `fallback: 'hide'` rule against that.
+ *   1. Explicit translated slug. Checked first so a translated slug always
+ *      wins over a page whose PRIMARY slug happens to match the requested
+ *      inner path — otherwise translating one page's slug to match another
+ *      page's primary slug would silently steal that page's URL.
+ *   2. Effective localized slug via `localizedPageSlug` — the slug override
+ *      when non-empty, else the primary slug. This is what makes a
+ *      content-only translation (a `localizations[locale]` entry with tree /
+ *      SEO overrides but no slug) reachable at its primary slug, and — since
+ *      `localizedPageSlug` returns the OVERRIDE for renamed pages — what
+ *      keeps a page renamed in this locale unreachable at its old primary
+ *      slug.
+ *
+ * Whether the match counts as translated for the `fallback: 'hide'` policy
+ * is a separate question — the caller derives it from `hasLocaleEntry`, not
+ * from which pass matched.
  */
 function findSecondaryLocalePage(
   site: SiteDocument,
   innerSlug: string,
   localeCode: string,
-): { page: Page; fallback: boolean } | null {
+): Page | null {
   const routable = site.pages.filter((page) => !isTemplatePage(page))
-  const translated = routable.find((page) => {
-    const override = page.localizations?.[localeCode]?.slug
-    return typeof override === 'string' && override.trim() !== '' && override === innerSlug
-  })
-  if (translated) return { page: translated, fallback: false }
-  const primary = routable.find(
-    (page) => page.slug === innerSlug && !hasLocaleEntry(page.localizations, localeCode),
+  const translated = routable.find(
+    (page) => explicitLocaleSlug(page.localizations, localeCode) === innerSlug,
   )
-  return primary ? { page: primary, fallback: true } : null
+  if (translated) return translated
+  return routable.find((page) => localizedPageSlug(page, localeCode, false) === innerSlug) ?? null
 }
 
 /**
- * Locate the data row a secondary locale's row-route resolves to: the
- * primary-slug lookup runs first (a SQL query). It only counts as a
- * `fallback` (untranslated-content) match when the row has no translation
- * entry for this locale at all (see `hasLocaleEntry`) — otherwise we fall
- * through to scanning every row under the table's route base for a
- * translated slug match (`listPublishedDataRowsByRouteBase` — dialect-neutral
- * JS filtering, since the translated slug lives in JSON, not a column).
+ * Locate the data row a secondary locale's row-route resolves to. Mirrors
+ * `findSecondaryLocalePage`'s effective-localized-slug semantics:
+ *
+ *   1. Primary-slug lookup (`getPublishedDataRowByRoute`, one indexed SQL
+ *      query). The hit stands unless the row is RENAMED in this locale (a
+ *      non-empty slug override that differs from the requested slug) — a
+ *      content-only translation keeps its primary slug and is served here.
+ *   2. On a miss (or a renamed-away hit), scan every row under the table's
+ *      route base for an explicit translated-slug match. The scan is
+ *      dialect-neutral JS filtering (the translated slug lives in JSON, not
+ *      a column) over a per-publish-version memo — see
+ *      `listPublishedRowsByRouteBaseCached`.
+ *
+ * As with pages, the `fallback: 'hide'` decision is derived by the caller
+ * from `hasLocaleEntry`, independent of which pass matched.
  */
 async function findSecondaryLocaleRow(
   db: DbClient,
   route: { tableRouteBase: string; rowSlug: string },
   localeCode: string,
-): Promise<{ row: PublishedDataRow; fallback: boolean } | null> {
+): Promise<PublishedDataRow | null> {
   const primaryRow = await getPublishedDataRowByRoute(db, route.tableRouteBase, route.rowSlug)
-  if (primaryRow && !hasLocaleEntry(primaryRow.localizations, localeCode)) {
-    return { row: primaryRow, fallback: true }
+  if (primaryRow) {
+    const override = explicitLocaleSlug(primaryRow.localizations, localeCode)
+    if (override === null || override === route.rowSlug) return primaryRow
+    // Renamed in this locale — the old primary slug is not an alias. Fall
+    // through: another row's translated slug may legitimately be this slug.
   }
 
-  const candidates = await listPublishedDataRowsByRouteBase(db, route.tableRouteBase)
-  const translatedRow = candidates.find((row) => row.localizations?.[localeCode]?.slug === route.rowSlug)
-  return translatedRow ? { row: translatedRow, fallback: false } : null
+  const candidates = await listPublishedRowsByRouteBaseCached(db, route.tableRouteBase)
+  return candidates.find(
+    (row) => explicitLocaleSlug(row.localizations, localeCode) === route.rowSlug,
+  ) ?? null
+}
+
+// ---------------------------------------------------------------------------
+// Per-publish-version route-base row cache
+// ---------------------------------------------------------------------------
+
+/**
+ * `listPublishedDataRowsByRouteBase` results, memoized per publish version.
+ *
+ * Without this, every secondary-locale row-route MISS (`/en/posts/<junk>` —
+ * 404s are deliberately never stored in the Layer B cache) would re-run the
+ * full route-base scan per request: an unbounded, bot-probeable cost. The
+ * map value is the in-flight/settled promise, so concurrent misses for the
+ * same base share one scan (single-flight per (version, routeBase)); a
+ * publish bumps the version and the next read starts a fresh map.
+ *
+ * Only NON-EMPTY lists stay cached: route bases come from visitor URLs, so
+ * caching empties would let garbage paths grow the map without bound. An
+ * empty result re-queries next time, but that is a cheap indexed 0-row miss
+ * — the expensive case (a base with many published rows) is exactly the one
+ * that gets cached. Registered with the shared versioned-cache reset so
+ * `resetPublishStateForTests()` / `renderCache.resetForTests()` clear it.
+ */
+let rowsByRouteBaseCache: { version: number; byBase: Map<string, Promise<PublishedDataRow[]>> } | null = null
+registerVersionedCacheReset(() => { rowsByRouteBaseCache = null })
+
+function listPublishedRowsByRouteBaseCached(db: DbClient, routeBase: string): Promise<PublishedDataRow[]> {
+  const version = getPublishVersion()
+  if (!rowsByRouteBaseCache || rowsByRouteBaseCache.version !== version) {
+    rowsByRouteBaseCache = { version, byBase: new Map() }
+  }
+  const byBase = rowsByRouteBaseCache.byBase
+  const cached = byBase.get(routeBase)
+  if (cached) return cached
+  const promise = listPublishedDataRowsByRouteBase(db, routeBase).then(
+    (rows) => {
+      if (rows.length === 0) byBase.delete(routeBase)
+      return rows
+    },
+    (err: unknown) => {
+      byBase.delete(routeBase)
+      throw err
+    },
+  )
+  byBase.set(routeBase, promise)
+  return promise
 }
 
 /**
@@ -290,11 +357,11 @@ async function resolveDefaultLocaleRoute(
  * against `localizedPageSlug` / `localizations` instead of the primary
  * `slug` column — see `findSecondaryLocalePage` / `findSecondaryLocaleRow`.
  *
- * A row/page that resolved only via its PRIMARY slug (`fallback: true` —
- * `findSecondaryLocalePage`/`findSecondaryLocaleRow` only produce that when
- * the content has no translation entry at all for this locale) renders under
- * `fallback: 'primary'`. A `fallback: 'hide'` locale 404s that same match
- * instead.
+ * The `fallback: 'hide'` policy applies to genuinely UNTRANSLATED content
+ * only: a matched page/row with no `localizations[locale.code]` entry at all
+ * (`hasLocaleEntry`) 404s under 'hide' and renders primary content under
+ * 'primary'. Any entry — slug override, content-only (tree/cells/SEO), or
+ * both — counts as translated and always serves.
  *
  * Unlike the default-locale path, there is no redirect lookup here — a
  * renamed row's redirect record is keyed by primary slug only (Task 5 scope;
@@ -306,19 +373,22 @@ async function resolveSecondaryLocaleRoute(
   innerPath: string,
   locale: ResolvedLocale,
 ): Promise<PublicRouteResolution> {
+  const hidden = (localizations: RowLocalizations | undefined): boolean =>
+    locale.fallback === 'hide' && !hasLocaleEntry(localizations, locale.code)
+
   const innerSlug = publicSlugFromPath(innerPath)
-  const pageMatch = findSecondaryLocalePage(siteSnapshot.site, innerSlug, locale.code)
-  if (pageMatch && !(pageMatch.fallback && locale.fallback === 'hide')) {
-    const pageSnapshot = await getPublishedPageSnapshotById(db, pageMatch.page.id)
+  const page = findSecondaryLocalePage(siteSnapshot.site, innerSlug, locale.code)
+  if (page && !hidden(page.localizations)) {
+    const pageSnapshot = await getPublishedPageSnapshotById(db, page.id)
     if (pageSnapshot) return { kind: 'page', snapshot: pageSnapshot, locale }
   }
 
   const route = contentRouteFromPath(innerPath)
   if (!route) return { kind: 'not-found' }
 
-  const rowMatch = await findSecondaryLocaleRow(db, route, locale.code)
-  if (rowMatch && !(rowMatch.fallback && locale.fallback === 'hide')) {
-    return { kind: 'row', snapshot: siteSnapshot, row: rowMatch.row, locale }
+  const row = await findSecondaryLocaleRow(db, route, locale.code)
+  if (row && !hidden(row.localizations)) {
+    return { kind: 'row', snapshot: siteSnapshot, row, locale }
   }
 
   return { kind: 'not-found' }

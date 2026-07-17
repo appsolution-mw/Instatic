@@ -454,9 +454,10 @@ export async function getPublishedDataRowByRoute(
  * join as `getPublishedDataRowByRoute` minus the slug predicate. Used by the
  * router's secondary-locale row resolution: the translated slug lives in
  * `localizations_json`, not a SQL column, so the caller matches
- * `row.localizations?.[locale.code]?.slug` in JS. The result lands in the
- * Layer B render cache, so this scan runs once per (route base, publish
- * version), not per request.
+ * `row.localizations?.[locale.code]?.slug` in JS. The router memoizes the
+ * result per (routeBase, publish version) — see
+ * `listPublishedRowsByRouteBaseCached` in `server/publish/publicRouter.ts` —
+ * so the scan is bounded even for row-route 404s, which Layer B never caches.
  */
 export async function listPublishedDataRowsByRouteBase(
   db: DbClient,

@@ -5,20 +5,25 @@
  * against a fixture site with `settings.localization` configured: a default
  * `de` locale plus a secondary `en` locale (`pathPrefix: 'en'`). Follows the
  * fake-DB harness style of `publicRouterCache.test.ts` (SQL-text sniffing
- * over a plain async function), extended with slug/id-aware page lookups so
- * `getPublishedPageBySlug` / `getPublishedPageSnapshotById` /
- * `getLatestPublishedSiteSnapshot` — all built on the same `SnapshotQueryRow`
- * select shape — return the right page for each query.
+ * over a plain async function), extended with:
  *
- * Every URL under test resolves to a page (single path segment after the
- * locale prefix is stripped), so no data-row queries are exercised here —
- * row-route secondary-locale resolution is implemented but only reachable via
- * `/table/slug`-shaped URLs, out of scope for these fixtures.
+ *   - slug/id-aware page lookups, so `getPublishedPageBySlug` /
+ *     `getPublishedPageSnapshotById` / `getLatestPublishedSiteSnapshot` — all
+ *     built on the same `SnapshotQueryRow` select shape — return the right
+ *     page for each query;
+ *   - a published-row store served through `db.unsafe` for
+ *     `getPublishedDataRowByRoute` (slug predicate present) and
+ *     `listPublishedDataRowsByRouteBase` (route-base scan, counted so the
+ *     per-publish-version memoization is observable).
+ *
+ * NOTE: renderers are not locale-aware yet (Task 6) — a "translated" page or
+ * row still renders its PRIMARY content here. These tests assert routing
+ * (which URL serves which content, and which 404s), not translated output.
  */
 import { beforeEach, describe, expect, it } from 'bun:test'
 import type { DbClient, DbResult } from '../../../server/db'
 import type { PublishedPageSnapshot } from '../../../server/repositories/publish'
-import type { Page, SiteSettings } from '@core/page-tree'
+import type { Page, RowLocalizations, SiteSettings } from '@core/page-tree'
 import { renderPublicResolution } from '../../../server/publish/publicRouter'
 import { resetForTests } from '../../../server/publish/renderCache'
 
@@ -43,12 +48,23 @@ function textPage(overrides: Partial<Page> & Pick<Page, 'id' | 'slug' | 'title'>
   }
 }
 
+interface FixtureRow {
+  rowId: string
+  /** Primary (default-locale) slug — what the active version stores. */
+  slug: string
+  localizations?: RowLocalizations
+}
+
 /**
  * A site published with `de` as the default locale and `en` as a secondary,
- * published locale at `/en`. `pageAbout` has an explicit `en` slug
- * translation (`ueber-uns` → `about`); `pageContact` has none at all
- * (a genuinely untranslated page), so its `en` behaviour is governed by
- * `enFallback`.
+ * published locale at `/en`:
+ *
+ *   - `pageAbout`   — explicit `en` slug translation (`ueber-uns` → `about`)
+ *   - `pageBlog`    — content-only `en` translation (tree override, NO slug)
+ *   - `pageContact` — no translation entry at all (genuinely untranslated)
+ *   - an entry template for the `posts` table, so row routes render
+ *
+ * `enFallback` governs the untranslated page/row policy for `en`.
  */
 function makeLocaleSnapshot(enFallback: 'primary' | 'hide'): PublishedPageSnapshot {
   const pageAbout = textPage({
@@ -57,7 +73,19 @@ function makeLocaleSnapshot(enFallback: 'primary' | 'hide'): PublishedPageSnapsh
     title: 'About',
     localizations: { en: { slug: 'about' } },
   })
+  const pageBlog = textPage({
+    id: 'page_blog',
+    slug: 'blog',
+    title: 'Blog',
+    localizations: { en: { tree: { msg: { text: 'Blog EN content' } } } },
+  })
   const pageContact = textPage({ id: 'page_contact', slug: 'kontakt', title: 'Contact' })
+  const postsTemplate = textPage({
+    id: 'page_posts_template',
+    slug: 'posts-template',
+    title: 'Posts template',
+    template: { enabled: true, target: { kind: 'postTypes', tableSlugs: ['posts'] }, priority: 0 },
+  })
 
   const settings: SiteSettings = {
     metaTitle: 'Test Site',
@@ -77,7 +105,7 @@ function makeLocaleSnapshot(enFallback: 'primary' | 'hide'): PublishedPageSnapsh
     site: {
       id: 'site_1',
       name: 'Test Site',
-      pages: [pageAbout, pageContact],
+      pages: [pageAbout, pageBlog, pageContact, postsTemplate],
       files: [],
       visualComponents: [],
       breakpoints: [{ id: 'desktop', label: 'Desktop', width: 1440, icon: 'monitor' }],
@@ -93,20 +121,46 @@ function makeLocaleSnapshot(enFallback: 'primary' | 'hide'): PublishedPageSnapsh
 // Fake DB
 // ---------------------------------------------------------------------------
 
+/** `PublishedDataRowQueryRow`-shaped record for one fixture row. */
+function publishedRowQueryRow(r: FixtureRow): Record<string, unknown> {
+  return {
+    id: `v_${r.rowId}`,
+    row_id: r.rowId,
+    table_id: 'posts',
+    table_slug: 'posts',
+    table_kind: 'postType',
+    table_route_base: '/posts',
+    version_number: 1,
+    cells_json: { title: r.slug, slug: r.slug },
+    slug: r.slug,
+    published_at: '2026-01-01T00:00:00.000Z',
+    created_at: '2026-01-01T00:00:00.000Z',
+    localizations_json: r.localizations ?? null,
+  }
+}
+
+interface LocaleDb {
+  db: DbClient
+  /** How many times the route-base row scan (`listPublishedDataRowsByRouteBase`) ran. */
+  scanCount: () => number
+}
+
 /**
  * Serves `getPublishedPageBySlug`, `getPublishedPageSnapshotById`, and
- * `getLatestPublishedSiteSnapshot` off the same in-memory page list — all
- * three share the `SnapshotQueryRow` select shape (`site_snapshots.site_json`
+ * `getLatestPublishedSiteSnapshot` off the snapshot's page list — all three
+ * share the `SnapshotQueryRow` select shape (`site_snapshots.site_json`
  * joined in), distinguished by their `where` predicate:
  *   - `data_rows.slug =`  → by-slug lookup (default-locale path lookup)
  *   - `data_rows.id =`    → by-id lookup (secondary-locale path lookup)
  *   - neither             → latest-published (locale settings + row routes)
  *
- * Row-route queries (`db.unsafe`, used by `getPublishedDataRowByRoute` /
- * `listPublishedDataRowsByRouteBase`) return empty — no fixture here has a
- * `/table/slug`-shaped route under test.
+ * Row-route queries run through `db.unsafe`:
+ *   - slug predicate present → `getPublishedDataRowByRoute`
+ *   - route-base only        → `listPublishedDataRowsByRouteBase` (counted)
  */
-function makeLocaleDb(snapshot: PublishedPageSnapshot | null): DbClient {
+function makeLocaleDb(snapshot: PublishedPageSnapshot | null, rows: FixtureRow[] = []): LocaleDb {
+  let scans = 0
+
   const handle = async <Row extends Record<string, unknown> = Record<string, unknown>>(
     strings: TemplateStringsArray,
     ...values: unknown[]
@@ -143,14 +197,29 @@ function makeLocaleDb(snapshot: PublishedPageSnapshot | null): DbClient {
   }
 
   handle.unsafe = async <Row extends Record<string, unknown> = Record<string, unknown>>(
-    _sql: string,
-    _params?: unknown[],
-  ): Promise<DbResult<Row>> => ({ rows: [], rowCount: 0 })
+    sql: string,
+    params?: unknown[],
+  ): Promise<DbResult<Row>> => {
+    if (!sql.includes('from data_rows')) return { rows: [], rowCount: 0 }
+    if (sql.includes('data_row_versions.slug =')) {
+      // getPublishedDataRowByRoute — [routeBase, rowSlug]
+      const [base, slug] = params as [string, string]
+      const match = base === '/posts' ? rows.find((r) => r.slug === slug) : undefined
+      return match
+        ? { rows: [publishedRowQueryRow(match) as unknown as Row], rowCount: 1 }
+        : { rows: [], rowCount: 0 }
+    }
+    // listPublishedDataRowsByRouteBase — [routeBase]
+    scans++
+    const [base] = params as [string]
+    const list = base === '/posts' ? rows.map((r) => publishedRowQueryRow(r) as unknown as Row) : []
+    return { rows: list, rowCount: list.length }
+  }
 
   handle.transaction = async <T>(cb: (tx: DbClient) => Promise<T>): Promise<T> =>
     cb(handle as unknown as DbClient)
 
-  return handle as DbClient
+  return { db: handle as DbClient, scanCount: () => scans }
 }
 
 // ---------------------------------------------------------------------------
@@ -161,35 +230,51 @@ beforeEach(() => {
   resetForTests()
 })
 
-describe('locale-aware public route resolution', () => {
+describe('locale-aware public route resolution — pages', () => {
   it('serves the page at its translated slug under the locale prefix', async () => {
-    const db = makeLocaleDb(makeLocaleSnapshot('primary'))
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'))
     const res = await renderPublicResolution(db, new URL('http://localhost/en/about'))
     expect(res?.status).toBe(200)
     expect(await res!.text()).toContain('About content')
   })
 
   it('404s the primary slug under a locale prefix once a translated slug exists', async () => {
-    const db = makeLocaleDb(makeLocaleSnapshot('primary'))
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'))
     const res = await renderPublicResolution(db, new URL('http://localhost/en/ueber-uns'))
     expect(res).toBeNull()
   })
 
+  it('serves a content-only translation (tree override, no slug) at its primary slug — fallback "primary"', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'))
+    const res = await renderPublicResolution(db, new URL('http://localhost/en/blog'))
+    expect(res?.status).toBe(200)
+    expect(await res!.text()).toContain('Blog content')
+  })
+
+  it('serves a content-only translation at its primary slug even under fallback "hide"', async () => {
+    // The hide policy targets UNTRANSLATED content; an entry with tree/SEO
+    // overrides but no slug override is translated — it must not 404.
+    const { db } = makeLocaleDb(makeLocaleSnapshot('hide'))
+    const res = await renderPublicResolution(db, new URL('http://localhost/en/blog'))
+    expect(res?.status).toBe(200)
+    expect(await res!.text()).toContain('Blog content')
+  })
+
   it('untranslated page: fallback "primary" serves the primary content at the locale URL', async () => {
-    const db = makeLocaleDb(makeLocaleSnapshot('primary'))
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'))
     const res = await renderPublicResolution(db, new URL('http://localhost/en/kontakt'))
     expect(res?.status).toBe(200)
     expect(await res!.text()).toContain('Contact content')
   })
 
   it('untranslated page: fallback "hide" 404s at the locale URL', async () => {
-    const db = makeLocaleDb(makeLocaleSnapshot('hide'))
+    const { db } = makeLocaleDb(makeLocaleSnapshot('hide'))
     const res = await renderPublicResolution(db, new URL('http://localhost/en/kontakt'))
     expect(res).toBeNull()
   })
 
   it('an unpublished locale prefix 404s (falls through to default-locale lookup, no match)', async () => {
-    const db = makeLocaleDb(makeLocaleSnapshot('primary'))
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'))
     const res = await renderPublicResolution(db, new URL('http://localhost/fr/about'))
     expect(res).toBeNull()
   })
@@ -211,9 +296,63 @@ describe('locale-aware public route resolution', () => {
         updatedAt: 2000,
       },
     }
-    const db = makeLocaleDb(singleLangSnapshot)
+    const { db } = makeLocaleDb(singleLangSnapshot)
     const res = await renderPublicResolution(db, new URL('http://localhost/about'))
     expect(res?.status).toBe(200)
     expect(await res!.text()).toContain('About content')
+  })
+})
+
+describe('locale-aware public route resolution — rows', () => {
+  const cellsOnlyRow: FixtureRow = {
+    rowId: 'row_cells',
+    slug: 'cells-only',
+    localizations: { en: { cells: { title: 'Cells Only EN' } } },
+  }
+  const renamedRow: FixtureRow = {
+    rowId: 'row_renamed',
+    slug: 'zweite-geschichte',
+    localizations: { en: { slug: 'second-story' } },
+  }
+  const plainRow: FixtureRow = { rowId: 'row_plain', slug: 'plain-post' }
+
+  it('serves a cells-only translation (no slug override) at its primary slug under fallback "hide"', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('hide'), [cellsOnlyRow])
+    const res = await renderPublicResolution(db, new URL('http://localhost/en/posts/cells-only'))
+    expect(res?.status).toBe(200)
+    expect(await res!.text()).toContain('Posts template content')
+  })
+
+  it('serves a row at its translated slug, and 404s its old primary slug', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary'), [renamedRow])
+    const translated = await renderPublicResolution(db, new URL('http://localhost/en/posts/second-story'))
+    expect(translated?.status).toBe(200)
+    const primary = await renderPublicResolution(db, new URL('http://localhost/en/posts/zweite-geschichte'))
+    expect(primary).toBeNull()
+  })
+
+  it('untranslated row: fallback "primary" serves, fallback "hide" 404s', async () => {
+    const served = await renderPublicResolution(
+      makeLocaleDb(makeLocaleSnapshot('primary'), [plainRow]).db,
+      new URL('http://localhost/en/posts/plain-post'),
+    )
+    expect(served?.status).toBe(200)
+
+    resetForTests()
+    const hidden = await renderPublicResolution(
+      makeLocaleDb(makeLocaleSnapshot('hide'), [plainRow]).db,
+      new URL('http://localhost/en/posts/plain-post'),
+    )
+    expect(hidden).toBeNull()
+  })
+
+  it('memoizes the route-base scan per publish version across row-route 404s', async () => {
+    const { db, scanCount } = makeLocaleDb(makeLocaleSnapshot('primary'), [renamedRow])
+    // 404s are never stored in the Layer B cache, so each request re-resolves —
+    // but the route-base scan must only run once per publish version.
+    expect(await renderPublicResolution(db, new URL('http://localhost/en/posts/nope'))).toBeNull()
+    expect(await renderPublicResolution(db, new URL('http://localhost/en/posts/nope'))).toBeNull()
+    expect(await renderPublicResolution(db, new URL('http://localhost/en/posts/also-nope'))).toBeNull()
+    expect(scanCount()).toBe(1)
   })
 })
