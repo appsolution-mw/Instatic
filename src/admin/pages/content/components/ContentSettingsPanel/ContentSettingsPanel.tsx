@@ -2,8 +2,11 @@ import { Suspense, lazy } from 'react'
 import { Input, Textarea } from '@ui/components/Input'
 import { Select } from '@ui/components/Select'
 import { SkeletonBlock } from '@ui/components/Skeleton'
+import { Button } from '@ui/components/Button'
 import { cn } from '@ui/cn'
 import { Settings2SolidIcon } from 'pixel-art-icons/icons/settings-2-solid'
+import { SparklesSolidIcon } from 'pixel-art-icons/icons/sparkles-solid'
+import { LoaderIcon } from 'pixel-art-icons/icons/loader'
 import type { CmsMediaAsset } from '@core/persistence'
 import { MediaPickerField } from '@admin/pages/media/components/MediaPickerField'
 import { useWorkspaceLayout } from '@admin/state/workspaceLayout'
@@ -18,7 +21,8 @@ import {
   type DataRowStatus,
   type DataUserReference,
 } from '@core/data/schemas'
-import type { ResolvedLocale } from '@core/page-tree'
+import type { ResolvedLocale, TranslationStatus } from '@core/page-tree'
+import { translateEntryActionFor } from '../../hooks/useTranslateEntryAction'
 import propertiesStyles from '../../../site/panels/PropertiesPanel/PropertiesPanel.module.css'
 import { PanelHeader } from '@admin/shared/PanelHeader'
 import styles from '../../ContentPage.module.css'
@@ -58,6 +62,16 @@ interface ContentSettingsPanelProps {
   activeLocale: string
   /** True when a secondary (non-default) locale is active — per-locale editing. */
   isSecondaryLocale: boolean
+  /**
+   * Translation status of the entry against `activeLocale` — `null` in
+   * primary mode. Drives the "Translate entry" action's label/mode via
+   * `translatePageActionFor` (missing → 'Translate', outdated/current →
+   * 'Re-translate').
+   */
+  translationStatus: TranslationStatus | null
+  /** True while a translate request is in flight (disables the action). */
+  translateBusy: boolean
+  onTranslate: () => void
   /** Primary-language values, shown as inherited-field placeholders. */
   primarySlug: string
   primarySeoTitle: string
@@ -138,6 +152,9 @@ export function ContentSettingsPanel({
   hasMultipleLocales,
   activeLocale,
   isSecondaryLocale,
+  translationStatus,
+  translateBusy,
+  onTranslate,
   primarySlug,
   primarySeoTitle,
   primarySeoDescription,
@@ -171,6 +188,7 @@ export function ContentSettingsPanel({
   const authorOptions = selectedAuthor && !authors.some((author) => author.id === selectedAuthor.id)
     ? [selectedAuthor, ...authors]
     : authors
+  const translateAction = translateEntryActionFor(translationStatus)
   const canEditSelectedEntry = Boolean(selectedEntry && canEditEntry)
   const canMoveSelectedEntry = Boolean(selectedEntry && canMoveEntry)
   const canChangeStatus = Boolean(selectedEntry && (canEditEntry || canPublishEntry))
@@ -223,6 +241,20 @@ export function ContentSettingsPanel({
                   <small className={styles.localeHint}>
                     Editing a translation. Empty fields inherit the primary language.
                   </small>
+                )}
+                {isSecondaryLocale && translateAction && canEditSelectedEntry && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={styles.translateEntryButton}
+                    disabled={translateBusy}
+                    onClick={onTranslate}
+                  >
+                    {translateBusy
+                      ? <LoaderIcon size={12} aria-hidden="true" />
+                      : <SparklesSolidIcon size={12} aria-hidden="true" />}
+                    {translateAction.label} entry
+                  </Button>
                 )}
               </div>
             )}

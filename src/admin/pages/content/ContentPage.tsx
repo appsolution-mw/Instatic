@@ -43,6 +43,7 @@ import { runEntryOp, type EntryOpDeps, type EntryOpOptions } from './utils/entry
 import { useContentEntryDraft } from './hooks/useContentEntryDraft'
 import { useContentMediaPicker } from './hooks/useContentMediaPicker'
 import { useContentWorkspace } from './hooks/useContentWorkspace'
+import { translateEntryActionFor, useTranslateEntryAction } from './hooks/useTranslateEntryAction'
 import { publicContentPath } from './utils/contentEntryUtils'
 import { useAuthenticatedAdminUser } from '@admin/sessionContext'
 import { StepUpCancelledMessage, useStepUp } from '@admin/shared/StepUp'
@@ -136,6 +137,23 @@ export function ContentPage() {
     updateSelectedEntry: workspace.updateSelectedEntry,
     setError: workspace.setError,
   })
+  // "Translate entry" action (P3-7) — see useTranslateEntryAction's doc
+  // comment for the save-first guard and why this hook takes `applyPatch`
+  // as a parameter instead of reaching for a store action.
+  const { busy: translateBusy, translate: translateEntry } = useTranslateEntryAction()
+  const translateAction = translateEntryActionFor(draft.translationStatus)
+  const activeLocaleLabel = draft.locales.find((l) => l.code === draft.activeLocale)?.label ?? draft.activeLocale
+  const handleTranslateEntry = () => {
+    if (!workspace.selectedEntry || !translateAction) return
+    translateEntry(
+      workspace.selectedEntry.id,
+      draft.activeLocale,
+      activeLocaleLabel,
+      translateAction.mode,
+      draft.isPrimaryDirty,
+      draft.applyTranslationPatch,
+    )
+  }
   // Keep content-scope MCP tools connected whenever this workspace is open.
   // The bridge is independent of whether the docked AI panel is visible.
   useContentToolBridge({
@@ -587,6 +605,9 @@ export function ContentPage() {
             hasMultipleLocales={draft.hasMultipleLocales}
             activeLocale={draft.activeLocale}
             isSecondaryLocale={draft.isSecondaryLocale}
+            translationStatus={draft.translationStatus}
+            translateBusy={translateBusy}
+            onTranslate={handleTranslateEntry}
             primarySlug={draft.primarySlug}
             primarySeoTitle={draft.primarySeoTitle}
             primarySeoDescription={draft.primarySeoDescription}

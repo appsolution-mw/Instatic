@@ -275,6 +275,72 @@ describe('useContentEntryDraft per-locale editing', () => {
     expect(persisted.localizations?.de?.sourceHash).toBe(recomputed)
   })
 
+  it('translationStatus is null in primary mode and reflects the persisted row in secondary mode', () => {
+    const entry = fakeRow({ title: 'Hello', slug: 'hello' })
+    const { result } = renderDraft(entry, opts)
+    expect(result.current.translationStatus).toBeNull()
+
+    act(() => result.current.setActiveLocale('de'))
+    expect(result.current.translationStatus).toBe('missing')
+  })
+
+  it('translationStatus reads "current" once the persisted localization hash matches, "outdated" once primary drifts', () => {
+    const entry = fakeRow({ title: 'Hello', slug: 'hello' })
+    const hash = translatableRowSourceHash(entry.cells, entry.slug, rowFieldTranslatable(opts.collection))
+    entry.localizations = { de: { cells: { title: 'Hallo' }, sourceHash: hash } }
+    const { result } = renderDraft(entry, opts)
+
+    act(() => result.current.setActiveLocale('de'))
+    expect(result.current.translationStatus).toBe('current')
+
+    // Primary content drifts (new entry object, same id, changed cells) — the
+    // stored hash no longer matches the live primary surface.
+    const driftedEntry = fakeRow({ title: 'Hello There', slug: 'hello' })
+    driftedEntry.localizations = entry.localizations
+    const { result: driftedResult } = renderDraft(driftedEntry, opts)
+    act(() => driftedResult.current.setActiveLocale('de'))
+    expect(driftedResult.current.translationStatus).toBe('outdated')
+  })
+
+  it('isPrimaryDirty flips on a primary edit but NOT on a localization-only edit', () => {
+    const entry = fakeRow({ title: 'Hello', slug: 'hello' })
+    const { result } = renderDraft(entry, opts)
+    expect(result.current.isPrimaryDirty).toBe(false)
+
+    act(() => result.current.setActiveLocale('de'))
+    act(() => result.current.setTitle('Hallo'))
+    // Only the localization overlay changed — primary fields are untouched.
+    expect(result.current.isPrimaryDirty).toBe(false)
+    expect(result.current.isDirty).toBe(true)
+
+    act(() => result.current.setActiveLocale('en'))
+    act(() => result.current.setTitle('Hello there'))
+    expect(result.current.isPrimaryDirty).toBe(true)
+  })
+
+  it('applyTranslationPatch merges the patch into the active secondary locale and marks the draft dirty', () => {
+    const entry = fakeRow({ title: 'Hello', slug: 'hello' })
+    const { result } = renderDraft(entry, opts)
+
+    act(() => result.current.setActiveLocale('de'))
+    act(() => result.current.applyTranslationPatch({ cells: { title: 'Hallo' }, sourceHash: 'stamped-hash' }))
+
+    expect(result.current.title).toBe('Hallo')
+    expect(result.current.isDirty).toBe(true)
+    // Applying a patch is not a primary-field edit.
+    expect(result.current.isPrimaryDirty).toBe(false)
+  })
+
+  it('applyTranslationPatch is a no-op in primary mode (the action never shows there)', () => {
+    const entry = fakeRow({ title: 'Hello', slug: 'hello' })
+    const { result } = renderDraft(entry, opts)
+
+    act(() => result.current.applyTranslationPatch({ cells: { title: 'Hallo' }, sourceHash: 'x' }))
+
+    expect(result.current.isDirty).toBe(false)
+    expect(result.current.title).toBe('Hello')
+  })
+
   it('an ordinary primary save omits localizations (untouched)', async () => {
     const entry = fakeRow({ title: 'Hello', slug: 'hello' })
     let patchBody: Record<string, unknown> | null = null

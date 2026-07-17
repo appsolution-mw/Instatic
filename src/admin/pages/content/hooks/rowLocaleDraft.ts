@@ -17,6 +17,7 @@ import { POST_TYPE_FIELD_SLUG, type DataTable } from '@core/data/schemas'
 import { isTranslatableDataField } from '@core/data/fields'
 import { slugFromTitle } from '@core/utils/slug'
 import {
+  mergeLocaleOverridePatch,
   translatableRowSourceHash,
   type LocaleContentOverride,
   type RowLocalizations,
@@ -161,4 +162,29 @@ export function setLocaleSeo(
 /** The override cell value for a locale/field, or `undefined` when inherited. */
 export function localeCell(localizations: RowLocalizations, locale: string, fieldId: string): unknown {
   return localizations[locale]?.cells?.[fieldId]
+}
+
+/**
+ * Apply an AI-generated translation patch (P3-7, `POST /admin/api/cms/translate`
+ * with `apply: 'return'`) into the draft's `localizations` overlay for
+ * `locale`, through the SAME merge rule (`mergeLocaleOverridePatch`) the
+ * server `apply: 'server'` write path and the site editor's
+ * `applyLocaleOverridePatch` store action use — sparse overlay, patch wins per
+ * leaf, untouched keys survive.
+ *
+ * The patch's `sourceHash` is merged in AS-IS, never re-stamped: `stamp()`
+ * above only fires from the field setters (`setLocaleCell` / `setLocaleSlug` /
+ * `setLocaleSeo`), none of which this function calls. The engine already
+ * stamps the hash from the PRIMARY surface at translation time, and
+ * `useContentEntryDraft.saveDraft` threads the `localizations` state to the
+ * server byte-for-byte (no server-side re-stamp either) — so the hash that
+ * lands in `localizations_json` is exactly the one the patch carried.
+ */
+export function applyTranslationPatchToDraft(
+  localizations: RowLocalizations,
+  locale: string,
+  patch: LocaleContentOverride,
+): RowLocalizations {
+  const merged = mergeLocaleOverridePatch(localizations[locale], patch)
+  return pruneLocale({ ...localizations, [locale]: merged }, locale)
 }

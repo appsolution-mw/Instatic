@@ -93,6 +93,9 @@ async function renderPanel(overrides: Partial<Parameters<typeof ContentSettingsP
       hasMultipleLocales={false}
       activeLocale=""
       isSecondaryLocale={false}
+      translationStatus={null}
+      translateBusy={false}
+      onTranslate={mock(() => {})}
       primarySlug="hello"
       primarySeoTitle=""
       primarySeoDescription=""
@@ -156,5 +159,78 @@ describe('ContentSettingsPanel custom fields', () => {
 
     const subtitleInput = screen.getByLabelText('Subtitle') as HTMLInputElement
     expect(subtitleInput.readOnly).toBe(true)
+  })
+})
+
+const TWO_LOCALES = [
+  { code: 'en', label: 'English', isDefault: true, published: true, basePath: '' },
+  { code: 'de', label: 'Deutsch', isDefault: false, published: true, basePath: '/de' },
+]
+
+describe('ContentSettingsPanel translate entry action (P3-7)', () => {
+  it('does not render the translate action in primary mode', async () => {
+    await renderPanel({
+      hasMultipleLocales: true,
+      locales: TWO_LOCALES,
+      activeLocale: 'en',
+      isSecondaryLocale: false,
+      translationStatus: null,
+    })
+
+    expect(screen.queryByText(/entry$/)).toBeNull()
+  })
+
+  it('does not render the translate action when there is nothing to translate', async () => {
+    await renderPanel({
+      hasMultipleLocales: true,
+      locales: TWO_LOCALES,
+      activeLocale: 'de',
+      isSecondaryLocale: true,
+      translationStatus: null,
+    })
+
+    expect(screen.queryByText(/entry$/)).toBeNull()
+  })
+
+  it('renders "Translate entry" for a missing translation and calls onTranslate when clicked', async () => {
+    const onTranslate = mock(() => {})
+    await renderPanel({
+      hasMultipleLocales: true,
+      locales: TWO_LOCALES,
+      activeLocale: 'de',
+      isSecondaryLocale: true,
+      translationStatus: 'missing',
+      onTranslate,
+    })
+
+    const button = screen.getByText('Translate entry')
+    fireEvent.click(button)
+    expect(onTranslate).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders "Re-translate entry" for an outdated translation', async () => {
+    await renderPanel({
+      hasMultipleLocales: true,
+      locales: TWO_LOCALES,
+      activeLocale: 'de',
+      isSecondaryLocale: true,
+      translationStatus: 'outdated',
+    })
+
+    expect(screen.getByText('Re-translate entry')).toBeTruthy()
+  })
+
+  it('disables the translate action while busy', async () => {
+    await renderPanel({
+      hasMultipleLocales: true,
+      locales: TWO_LOCALES,
+      activeLocale: 'de',
+      isSecondaryLocale: true,
+      translationStatus: 'missing',
+      translateBusy: true,
+    })
+
+    const button = screen.getByText('Translate entry').closest('button')
+    expect(button?.disabled).toBe(true)
   })
 })

@@ -275,6 +275,13 @@
     font-size: var(--text-xs);
 }
 
+/* "Translate entry" action (P3-7) — sits under the locale Select/hint inside
+ * the same `.field` grid; `justify-self` keeps it from stretching to the
+ * grid's full column width like the Select above it. */
+.translateEntryButton {
+    justify-self: start;
+}
+
 .customField {
     display: grid;
     gap: var(--space-s);
