@@ -557,14 +557,9 @@ export const createVisualComponentsSlice: EditorStoreSliceCreator<VisualComponen
 
     if (!site) throw new Error('[visualComponentsSlice] Site document is not initialized')
 
-    // Componentizing restructures the active page tree (extracts a subtree into
-    // a new VC + ref) — a structural edit, blocked while a secondary locale is
-    // active. Its `mutateSiteState` commit is ungated, so without this guard
-    // componentizing in translation mode would reshape the PRIMARY tree.
-    if (activeSecondaryLocale(state) !== null) {
-      toastStructureBlocked()
-      return ''
-    }
+    // Componentizing reshapes the active page tree (its `mutateSiteState` commit
+    // is ungated) — a structural edit blocked in secondary-locale mode.
+    if (activeSecondaryLocale(state) !== null) { toastStructureBlocked(); return '' }
 
     // 1. Pre-validate name (mirrors renameVisualComponent pattern)
     const nameValidation = validateComponentName(name, site.visualComponents ?? [])

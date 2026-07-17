@@ -67,7 +67,7 @@ import {
   type ClearPageTemplateInput,
 } from '@core/ai'
 import type { EditorStore } from '@site/store/types'
-import { activeSecondaryLocale } from '@site/store/slices/site/localeGate'
+import { translationModeToolBlock } from './translationModeGuard'
 import { registry } from '@core/module-engine'
 import { sanitizeRichtext, isRichtextPropKey } from '@core/sanitize'
 import { importHtml } from '@core/htmlImport'
@@ -206,25 +206,6 @@ const AUTO_NAVIGATE_TOOLS = new Set<string>([
   'site_duplicate_node',
   'site_assign_class',
   'site_remove_class',
-])
-
-/**
- * Tools that are safe to run while the editor is in translation mode (a
- * secondary locale is active): pure reads + snapshots. Everything else is a
- * write that the store either no-ops (structural gate) or redirects into the
- * locale overlay (props) — while still returning `aiToolOk()`, which would make
- * the agent believe it edited the primary document. This is fail-safe: any tool
- * not listed here is blocked in translation mode, so a new write tool defaults
- * to blocked rather than silently misbehaving.
- */
-const TRANSLATION_MODE_READ_ONLY_TOOLS = new Set<string>([
-  'site_get_node_html',
-  'site_read_document',
-  'site_open_document',
-  'site_list_code_assets',
-  'site_read_code_asset',
-  'site_inspect_code_runtime',
-  'site_render_snapshot',
 ])
 
 /** Pull the node/parent id a write tool targets out of its raw input bag. */
@@ -601,21 +582,12 @@ export async function executeAgentTool(
   rawInput: unknown,
 ): Promise<AiToolOutput> {
   try {
-    // Translation-mode guard: while a secondary locale is active, every write
-    // tool would either no-op (structural gate) or redirect into the locale
-    // overlay (props) yet still report success — so the agent would believe it
-    // edited the primary document. Block writes explicitly with an actionable
-    // error. Reads/snapshots stay allowed. This chokepoint also covers the MCP
-    // workspace bridge, which dispatches site tools through this same function
-    // (`useMcpWorkspaceBridge('site', executeAgentTool, …)` in SitePage.tsx).
-    if (
-      !TRANSLATION_MODE_READ_ONLY_TOOLS.has(toolName) &&
-      activeSecondaryLocale(getStoreState()) !== null
-    ) {
-      return aiToolError(
-        'The editor is in translation mode — switch to the primary language to let the agent edit content.',
-      )
-    }
+    // Translation-mode guard (see translationModeGuard.ts): block write tools
+    // while a secondary locale is active — they would silently no-op/redirect
+    // yet report success. Also covers the MCP workspace bridge, which dispatches
+    // site tools through this same function (SitePage.tsx).
+    const localeBlock = translationModeToolBlock(toolName, getStoreState())
+    if (localeBlock) return localeBlock
 
     // Auto-navigate: if a node-targeting tool references a node that lives in a
     // different document, switch the canvas to that document BEFORE running, so
