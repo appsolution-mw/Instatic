@@ -8,7 +8,7 @@
 export { publishPage } from './render'
 export type { PublishedRuntimePackageImportmap } from './render'
 
-export { buildPageAlternates } from './hreflang'
+export { buildPageAlternates, buildRowAlternates } from './hreflang'
 export type { LocaleAlternate } from './hreflang'
 
 export { renderNode, resolveSpecialRenderer, getSpecialRendererModuleIds } from './renderNode'

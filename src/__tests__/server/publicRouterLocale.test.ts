@@ -377,6 +377,22 @@ describe('locale-aware public route resolution — rows', () => {
     expect(hidden).toBeNull()
   })
 
+  it('emits hreflang alternates (including x-default) on a row-rendered page when siteUrl is set and 2+ locales are published', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary', 'https://example.com'), [renamedRow])
+    const res = await renderPublicResolution(db, new URL('http://localhost/en/posts/second-story'))
+    const html = await res!.text()
+    expect(html).toContain('<link rel="alternate" hreflang="de" href="https://example.com/posts/zweite-geschichte">')
+    expect(html).toContain('<link rel="alternate" hreflang="en" href="https://example.com/en/posts/second-story">')
+    expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/posts/zweite-geschichte">')
+  })
+
+  it('emits no hreflang alternates on a row-rendered page for the default locale (byte-identical invariant)', async () => {
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary', 'https://example.com'), [plainRow])
+    const res = await renderPublicResolution(db, new URL('http://localhost/posts/plain-post'))
+    expect(res?.status).toBe(200)
+    expect(await res!.text()).not.toContain('rel="alternate"')
+  })
+
   it('memoizes the route-base scan per publish version across row-route 404s', async () => {
     const { db, scanCount } = makeLocaleDb(makeLocaleSnapshot('primary'), [renamedRow])
     // 404s are never stored in the Layer B cache, so each request re-resolves —

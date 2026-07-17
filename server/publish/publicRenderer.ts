@@ -1,7 +1,7 @@
 import '../../src/modules/base'
 import '@core/loops/sources'
 import { registry } from '@core/module-engine'
-import { publishPage, buildPageAlternates } from '@core/publisher'
+import { publishPage, buildPageAlternates, buildRowAlternates } from '@core/publisher'
 import { buildRouteFrame } from '@core/templates/contextFrames'
 import { buildPublishedSiteCssBundle } from './siteCssBundle'
 import { buildPublishedSiteModuleJsMap } from './moduleJsBundle'
@@ -93,30 +93,40 @@ interface RenderPublishedSnapshotContext {
 }
 
 /**
+ * Which shape `buildLocaleMeta` composes the page's public URL from —
+ * page-kind renders key off the `Page` itself (`buildPageAlternates`
+ * resolves its slug + root path); row-kind renders need the row's table
+ * route base + slug, which `buildPageAlternates` doesn't know how to
+ * compose (`buildRowAlternates` does).
+ */
+type AlternatesSource = { kind: 'page'; page: Page } | { kind: 'row'; routeBase: string; slug: string }
+
+/**
  * Locale render context for `publishPage` — `<html lang>`, per-locale SEO
  * override, and hreflang alternates. `undefined` for the default locale (the
  * byte-identical invariant) or when no locale is in play at all.
- *
- * `alternatesPage` is the `Page` whose `.slug` / `.localizations` seed
- * `buildPageAlternates` — the actual page for page-kind renders, `undefined`
- * for data-row renders. A `PublishedDataRow`'s public URL includes the
- * table's route base (`tableRouteBase + '/' + slug`), which
- * `buildPageAlternates` doesn't know how to compose, so row-rendered entries
- * get `lang` + per-locale SEO but no hreflang alternates yet.
  */
 function buildLocaleMeta(
   site: SiteDocument,
   locale: ResolvedLocale | undefined,
   localizations: RowLocalizations | undefined,
-  alternatesPage: Page | undefined,
+  alternatesSource: AlternatesSource | undefined,
 ): { lang: string; seo?: { title?: string; description?: string }; alternates: LocaleAlternate[] } | undefined {
   if (!locale || locale.isDefault) return undefined
-  const alternates = site.settings.siteUrl && alternatesPage
-    ? buildPageAlternates({
-        siteUrl: site.settings.siteUrl.replace(/\/+$/, ''),
-        locales: resolveSiteLocales(site.settings),
-        page: alternatesPage,
-      })
+  const alternates = site.settings.siteUrl && alternatesSource
+    ? alternatesSource.kind === 'page'
+      ? buildPageAlternates({
+          siteUrl: site.settings.siteUrl.replace(/\/+$/, ''),
+          locales: resolveSiteLocales(site.settings),
+          page: alternatesSource.page,
+        })
+      : buildRowAlternates({
+          siteUrl: site.settings.siteUrl.replace(/\/+$/, ''),
+          locales: resolveSiteLocales(site.settings),
+          routeBase: alternatesSource.routeBase,
+          slug: alternatesSource.slug,
+          localizations,
+        })
     : []
   return { lang: locale.code, seo: localizedSeo(localizations, locale.code), alternates }
 }
@@ -174,7 +184,7 @@ export async function renderPublishedSnapshot(
   // `.localizations` map carries every locale's overrides, which is what
   // `buildPageAlternates` needs to build every locale's href, not just the
   // one being rendered.
-  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, primaryPage.localizations, primaryPage)
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, primaryPage.localizations, { kind: 'page', page: primaryPage })
   // `localizePage` applies node-prop overrides keyed by the PRIMARY page's
   // node ids — it must run before `composeTemplateChain`, which rekeys
   // (prefixes) every node id when the page is spliced into a layout outlet.
@@ -213,7 +223,7 @@ export async function renderPublishedNotFound(
   const primaryPage = resolveNotFoundTemplate(snapshot.site)
   if (!primaryPage) return null
 
-  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, primaryPage.localizations, primaryPage)
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, primaryPage.localizations, { kind: 'page', page: primaryPage })
   const page = ctx.locale ? localizePage(primaryPage, ctx.locale.code, ctx.locale.isDefault) : primaryPage
 
   const chain = resolveTemplateChain(snapshot.site, { kind: 'page' })
@@ -239,11 +249,13 @@ export async function renderPublishedDataRowTemplate(
   const merged = composeTemplateChain(chain, { kind: 'entry' })
 
   // Row content is localized by cell, not by page-tree node — there is no
-  // `localizePage` equivalent here. `alternatesPage` is `undefined` (see
-  // `buildLocaleMeta`'s docstring): a row's public URL needs its table's
-  // route base, which `buildPageAlternates` doesn't compose, so row-rendered
-  // entries get `lang` + per-locale SEO but no hreflang alternates yet.
-  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, row.localizations, undefined)
+  // `localizePage` equivalent here. Alternates are keyed off the row's table
+  // route base + slug (`buildRowAlternates`), not a `Page`.
+  const localeMeta = buildLocaleMeta(snapshot.site, ctx.locale, row.localizations, {
+    kind: 'row',
+    routeBase: row.tableRouteBase,
+    slug: row.slug,
+  })
   const cells = ctx.locale ? localizeCells(row.cells, row.localizations, ctx.locale.code) : row.cells
 
   // Seed the entry stack with the published row + route frame from the request

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Page, ResolvedLocale } from '@core/page-tree'
-import { buildPageAlternates } from '../hreflang'
+import { buildPageAlternates, buildRowAlternates } from '../hreflang'
 
 const locales: ResolvedLocale[] = [
   { code: 'de', label: 'Deutsch', basePath: '', published: true, fallback: 'primary', isDefault: true },
@@ -31,5 +31,47 @@ describe('buildPageAlternates', () => {
   })
   test('single published locale → empty', () => {
     expect(buildPageAlternates({ siteUrl: 'https://x.com', locales: [locales[0]], page })).toEqual([])
+  })
+})
+
+describe('buildRowAlternates', () => {
+  test('published locales + x-default, translated slug used, hide-locale without translation skipped', () => {
+    const alts = buildRowAlternates({
+      siteUrl: 'https://example.com',
+      locales: [...locales],
+      routeBase: '/posts',
+      slug: 'hello-world',
+      localizations: { en: { slug: 'hello-world-en' } },
+    })
+    expect(alts).toEqual([
+      { hreflang: 'de', href: 'https://example.com/posts/hello-world' },
+      { hreflang: 'en', href: 'https://example.com/en/posts/hello-world-en' },
+      // fr: fallback 'hide' and no fr translation → no alternate
+      { hreflang: 'x-default', href: 'https://example.com/posts/hello-world' },
+    ])
+  })
+
+  test('untranslated slug falls back to the primary slug', () => {
+    const alts = buildRowAlternates({
+      siteUrl: 'https://example.com',
+      locales: [...locales].slice(0, 2),
+      routeBase: '/posts',
+      slug: 'hello-world',
+      localizations: undefined,
+    })
+    expect(alts).toEqual([
+      { hreflang: 'de', href: 'https://example.com/posts/hello-world' },
+      { hreflang: 'en', href: 'https://example.com/en/posts/hello-world' },
+      { hreflang: 'x-default', href: 'https://example.com/posts/hello-world' },
+    ])
+  })
+
+  test('single published locale → empty', () => {
+    expect(buildRowAlternates({
+      siteUrl: 'https://x.com',
+      locales: [locales[0]],
+      routeBase: '/posts',
+      slug: 'hello-world',
+    })).toEqual([])
   })
 })
