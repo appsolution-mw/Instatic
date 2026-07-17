@@ -394,3 +394,39 @@ export const CmsTranslateResponseSchema = Type.Object({
 })
 
 export type CmsTranslateResponse = Static<typeof CmsTranslateResponseSchema>
+
+// ---------------------------------------------------------------------------
+// cmsTranslate.ts (bulk runs) — mirrors server/handlers/cms/translateRuns.ts's
+// TranslationRunSchema / RunsListResponseSchema exactly; keep in lockstep.
+// ---------------------------------------------------------------------------
+
+export const TranslationRunSchema = Type.Object({
+  id: Type.String(),
+  locale: Type.String(),
+  mode: Type.Union([Type.Literal('missing'), Type.Literal('all')]),
+  status: Type.Union([
+    Type.Literal('running'),
+    Type.Literal('completed'),
+    Type.Literal('failed'),
+    Type.Literal('cancelled'),
+  ]),
+  total: Type.Number(),
+  done: Type.Number(),
+  failed: Type.Number(),
+  error: Type.Union([Type.String(), Type.Null()]),
+  createdByUserId: Type.Union([Type.String(), Type.Null()]),
+  createdAt: Type.String(),
+  updatedAt: Type.String(),
+  finishedAt: Type.Union([Type.String(), Type.Null()]),
+})
+
+export type TranslationRun = Static<typeof TranslationRunSchema>
+
+export const TranslationRunsListResponseSchema = Type.Object({
+  /** The most recent run for the locale (running or terminal), or null. */
+  latest: Type.Union([TranslationRunSchema, Type.Null()]),
+  /** Recent runs, newest first. */
+  recent: Type.Array(TranslationRunSchema),
+})
+
+export type TranslationRunsListResponse = Static<typeof TranslationRunsListResponseSchema>

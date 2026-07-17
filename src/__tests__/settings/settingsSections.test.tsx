@@ -10,10 +10,11 @@
  * Uses @testing-library/react + happy-dom (GlobalWindow preloaded via setup.ts).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { describe, it, expect, beforeEach, afterEach, mock } from 'bun:test'
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { PreferencesSection } from '@admin/modals/Settings/sections/PreferencesSection'
 import { PublishingSection } from '@admin/modals/Settings/sections/PublishingSection'
+import { LanguagesSection } from '@admin/modals/Settings/sections/LanguagesSection'
 import { useEditorStore } from '@site/store/store'
 import { makeSite } from '../fixtures'
 
@@ -113,5 +114,138 @@ describe('PublishingSection — framework CSS output preferences', () => {
       useEditorStore.getState().site!.settings.framework?.preferences
         ?.treeShakeGeneratedFrameworkUtilities,
     ).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// LanguagesSection — bulk translate control render states (P3-6)
+// ---------------------------------------------------------------------------
+
+describe('LanguagesSection — bulk translate control', () => {
+  const originalFetch = globalThis.fetch
+
+  function seedTwoLocaleSite() {
+    const site = makeSite()
+    site.settings = {
+      ...site.settings,
+      localization: {
+        defaultLocale: 'en',
+        locales: [
+          { code: 'en', label: 'English', published: true, fallback: 'primary' },
+          { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+        ],
+      },
+    }
+    useEditorStore.setState({
+      site,
+      activePageId: site.pages[0].id,
+    } as Parameters<typeof useEditorStore.setState>[0])
+  }
+
+  function baseRun(over: Partial<Record<string, unknown>> = {}) {
+    return {
+      id: 'run-1',
+      locale: 'de',
+      mode: 'missing',
+      status: 'running',
+      total: 10,
+      done: 3,
+      failed: 0,
+      error: null,
+      createdByUserId: 'user-1',
+      createdAt: '2026-07-18T00:00:00.000Z',
+      updatedAt: '2026-07-18T00:00:01.000Z',
+      finishedAt: null,
+      ...over,
+    }
+  }
+
+  /** Every GET .../translate/runs?locale=de resolves with `latest`; every other route 404s. */
+  function mockLatestRun(latest: unknown) {
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/translate/runs') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify({ latest, recent: latest ? [latest] : [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ error: 'unexpected route in test' }), { status: 404 })
+    }) as typeof fetch
+  }
+
+  afterEach(() => {
+    cleanup()
+    globalThis.fetch = originalFetch
+  })
+
+  it('idle: no prior run — offers the mode select and start button, no progress/summary line', async () => {
+    seedTwoLocaleSite()
+    mockLatestRun(null)
+    render(<LanguagesSection />)
+
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+    const button = await screen.findByRole('button', { name: /translate all content/i })
+    expect(button).toBeDefined()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByRole('alert', { name: /translation failed/i })).toBeNull()
+  })
+
+  it('running: shows live done/total + failed count and a cancel button', async () => {
+    seedTwoLocaleSite()
+    mockLatestRun(baseRun({ done: 3, total: 10, failed: 1 }))
+    render(<LanguagesSection />)
+
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/3 of 10 translated, 1 failed/i))
+    expect(screen.getByRole('button', { name: /cancel/i })).toBeDefined()
+    // The mode select is disabled while a run is in flight.
+    expect((screen.getByRole('combobox', { name: /translation mode for deutsch/i }) as HTMLSelectElement).disabled).toBe(true)
+  })
+
+  it('completed: shows the last-run summary line with translated count', async () => {
+    seedTwoLocaleSite()
+    mockLatestRun(baseRun({ status: 'completed', done: 8, total: 8, failed: 0, finishedAt: '2026-07-18T00:05:00.000Z' }))
+    render(<LanguagesSection />)
+
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/completed.*8 translated/i))
+    expect(screen.getByRole('button', { name: /translate all content/i })).toBeDefined()
+  })
+
+  it('failed: shows the error inline as an alert (carries the not-configured hint verbatim)', async () => {
+    seedTwoLocaleSite()
+    mockLatestRun(
+      baseRun({
+        status: 'failed',
+        done: 0,
+        total: 5,
+        failed: 5,
+        error: 'No AI provider is configured for content. Configure one in Settings → AI.',
+      }),
+    )
+    render(<LanguagesSection />)
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toMatch(/no ai provider is configured/i),
+    )
+  })
+
+  it('start: clicking "Translate all content" posts a run and switches to the running view', async () => {
+    seedTwoLocaleSite()
+    let postedBody: unknown
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/translate/runs') && init?.method === 'POST' && !url.includes('/cancel')) {
+        postedBody = init.body ? JSON.parse(init.body as string) : null
+        return new Response(JSON.stringify(baseRun({ done: 0, total: 4, failed: 0 })), { status: 201 })
+      }
+      if (url.includes('/translate/runs') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify({ latest: null, recent: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ error: 'unexpected route in test' }), { status: 404 })
+    }) as typeof fetch
+
+    render(<LanguagesSection />)
+    const button = await screen.findByRole('button', { name: /translate all content/i })
+    fireEvent.click(button)
+
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/0 of 4 translated/i))
+    expect(postedBody).toEqual({ locale: 'de', mode: 'missing' })
   })
 })
