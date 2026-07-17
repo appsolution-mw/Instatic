@@ -85,7 +85,7 @@ import type { PublishedPageSnapshot } from '../repositories/publish'
 import type { PublishedDataRow } from '@core/data/schemas'
 import type { Page, ResolvedLocale, RowLocalizations, SiteDocument, SiteSettings } from '@core/page-tree'
 import { isTemplatePage, resolveNotFoundTemplate } from '@core/templates'
-import { DEFAULT_SITE_SETTINGS, localizedPageSlug, resolveSiteLocales } from '@core/page-tree'
+import { DEFAULT_SITE_SETTINGS, hasLocaleTranslation, localizedPageSlug, resolveSiteLocales } from '@core/page-tree'
 import {
   getDataRowRedirectByRoute,
   getPublishedDataRowByRoute,
@@ -162,16 +162,6 @@ function siteLocales(settings: SiteSettings | undefined): ResolvedLocale[] {
   return resolveSiteLocales(settings ?? DEFAULT_SITE_SETTINGS)
 }
 
-/** True when `localizations` carries any entry at all for `localeCode` — the
- * page/row has been translated into this locale in SOME form: a slug
- * override, content (tree/cell) overrides, SEO, or any combination. This is
- * the input to the `fallback: 'hide'` policy, which hides only content with
- * NO entry at all — a content-only translation (entry without a slug
- * override) still counts as translated and is served at its primary slug. */
-function hasLocaleEntry(localizations: RowLocalizations | undefined, localeCode: string): boolean {
-  return localizations?.[localeCode] !== undefined
-}
-
 /** The explicit, non-empty translated slug for `localeCode`, or null when the
  * entry is absent or carries no slug override (content-only translation). */
 function explicitLocaleSlug(localizations: RowLocalizations | undefined, localeCode: string): string | null {
@@ -195,7 +185,7 @@ function explicitLocaleSlug(localizations: RowLocalizations | undefined, localeC
  *      slug.
  *
  * Whether the match counts as translated for the `fallback: 'hide'` policy
- * is a separate question — the caller derives it from `hasLocaleEntry`, not
+ * is a separate question — the caller derives it from `hasLocaleTranslation`, not
  * from which pass matched.
  */
 function findSecondaryLocalePage(
@@ -226,7 +216,7 @@ function findSecondaryLocalePage(
  *      `listPublishedRowsByRouteBaseCached`.
  *
  * As with pages, the `fallback: 'hide'` decision is derived by the caller
- * from `hasLocaleEntry`, independent of which pass matched.
+ * from `hasLocaleTranslation`, independent of which pass matched.
  */
 async function findSecondaryLocaleRow(
   db: DbClient,
@@ -364,7 +354,7 @@ async function resolveDefaultLocaleRoute(
  *
  * The `fallback: 'hide'` policy applies to genuinely UNTRANSLATED content
  * only: a matched page/row with no `localizations[locale.code]` entry at all
- * (`hasLocaleEntry`) 404s under 'hide' and renders primary content under
+ * (`hasLocaleTranslation`) 404s under 'hide' and renders primary content under
  * 'primary'. Any entry — slug override, content-only (tree/cells/SEO), or
  * both — counts as translated and always serves.
  *
@@ -379,7 +369,7 @@ async function resolveSecondaryLocaleRoute(
   locale: ResolvedLocale,
 ): Promise<PublicRouteResolution> {
   const hidden = (localizations: RowLocalizations | undefined): boolean =>
-    locale.fallback === 'hide' && !hasLocaleEntry(localizations, locale.code)
+    locale.fallback === 'hide' && !hasLocaleTranslation(localizations, locale.code)
 
   const innerSlug = publicSlugFromPath(innerPath)
   const page = findSecondaryLocalePage(siteSnapshot.site, innerSlug, locale.code)

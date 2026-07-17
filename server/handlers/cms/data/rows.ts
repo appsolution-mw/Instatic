@@ -220,7 +220,10 @@ async function handleRowItemDelete(
   // Prune the baked public artefact — a deleted row must stop being served
   // by Layer A, which reads the disk slot with no DB awareness (ISS-039).
   if (options.uploadsDir) {
-    await removeDataRowArtefact(db, options.uploadsDir, rowId, row.slug).catch((err) => {
+    // `row` is the narrow `DeletedRowSummary` a soft-delete returns (no
+    // `localizations`) — `currentRow`, read just above, is the full `DataRow`
+    // still carrying the translation map a soft-delete doesn't touch.
+    await removeDataRowArtefact(db, options.uploadsDir, rowId, row.slug, currentRow.localizations).catch((err) => {
       console.error('[publish:row] failed to remove artefact for deleted row', rowId, err)
     })
   }
@@ -333,7 +336,7 @@ async function handleRowStatus(
   // draft and unpublished both leave public visibility — prune the baked
   // artefact so Layer A stops serving the retracted content (ISS-039).
   if (options.uploadsDir) {
-    await removeDataRowArtefact(db, options.uploadsDir, rowId, row.slug).catch((err) => {
+    await removeDataRowArtefact(db, options.uploadsDir, rowId, row.slug, row.localizations).catch((err) => {
       console.error('[publish:row] failed to remove artefact for retracted row', rowId, err)
     })
   }

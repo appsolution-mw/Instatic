@@ -18,12 +18,19 @@
  * One bad row never aborts the bake: per-row failures are logged and the
  * route falls through to the live renderer at request time, mirroring the
  * per-page bake behaviour in `publishDraftSite`.
+ *
+ * Each row bakes once per published locale (mirroring the page-bake loop in
+ * `publishSite.ts`): the URL prefixes the locale's `basePath`, the slug is
+ * the locale's translated override when one exists (else the primary slug),
+ * and a secondary locale under `fallback: 'hide'` with no translation entry
+ * at all for the row skips baking that locale's artefact entirely.
  */
 
 import type { DbClient } from '../db/client'
 import type { SiteCssBundle } from '@core/publisher'
 import { resolveTemplateChain } from '@core/templates'
 import { normalizeRouteBase } from '@core/templates/templateMatching'
+import { hasLocaleTranslation, resolveSiteLocales } from '@core/page-tree'
 import {
   getPublishedDataRowByRoute,
   listPublishedRowRoutes,
@@ -72,6 +79,12 @@ export async function bakePublishedDataRowArtefacts(
   const siteSnapshot = await getLatestSnapshotForVersion(db, publishVersion)
   if (!siteSnapshot) return result
 
+  // Every locale the row bake writes an artefact for — mirrors the page bake
+  // in `publishSite.ts`. A site without `settings.localization` resolves to
+  // one implicit default locale (`basePath: ''`), so single-locale sites keep
+  // baking exactly the primary-slug path they always did.
+  const publishedLocales = resolveSiteLocales(siteSnapshot.site.settings).filter((l) => l.published)
+
   // Tables without an entry-template chain have no public row routes —
   // resolve once per table, not once per row.
   const tableHasChain = new Map<string, boolean>()
@@ -86,23 +99,32 @@ export async function bakePublishedDataRowArtefacts(
 
   for (const route of routes) {
     if (!hasEntryChain(route.tableSlug)) continue
-    const urlPath = publicRowPath(route.tableRouteBase, route.rowSlug)
-    try {
-      const row = await getPublishedDataRowByRoute(db, route.tableRouteBase, route.rowSlug)
-      if (!row) continue
-      const syntheticUrl = new URL(`http://localhost${urlPath}`)
-      const rendered = await renderPublishedDataRowTemplate(siteSnapshot, row, {
-        db,
-        url: syntheticUrl,
-        publishVersion,
-      })
-      if (!rendered) continue
-      const html = await applyPublishedHtmlPipeline(rendered, db)
-      await writeArtefact(slotDir, urlPath, html)
-      result.cssBundles.push(rendered.cssBundle)
-      result.baked++
-    } catch (err) {
-      console.error('[publish:site] failed to bake row artefact for', urlPath, '(falls through to live renderer):', err)
+    const row = await getPublishedDataRowByRoute(db, route.tableRouteBase, route.rowSlug)
+    if (!row) continue
+
+    for (const locale of publishedLocales) {
+      // `fallback: 'hide'` policy: a secondary locale with no translation
+      // entry at all for this row is not routable there — skip baking an
+      // artefact the router would never resolve to.
+      if (!locale.isDefault && locale.fallback === 'hide' && !hasLocaleTranslation(row.localizations, locale.code)) continue
+      const slug = locale.isDefault ? row.slug : (row.localizations?.[locale.code]?.slug ?? row.slug)
+      const urlPath = locale.basePath + publicRowPath(route.tableRouteBase, slug)
+      try {
+        const syntheticUrl = new URL(`http://localhost${urlPath}`)
+        const rendered = await renderPublishedDataRowTemplate(siteSnapshot, row, {
+          db,
+          url: syntheticUrl,
+          publishVersion,
+          locale,
+        })
+        if (!rendered) continue
+        const html = await applyPublishedHtmlPipeline(rendered, db)
+        await writeArtefact(slotDir, urlPath, html)
+        result.cssBundles.push(rendered.cssBundle)
+        result.baked++
+      } catch (err) {
+        console.error('[publish:site] failed to bake row artefact for', urlPath, '(falls through to live renderer):', err)
+      }
     }
   }
 

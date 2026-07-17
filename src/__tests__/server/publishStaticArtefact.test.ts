@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DbResult } from '../../../server/db'
 import type { PublishedPageSnapshot } from '../../../server/repositories/publish'
+import type { Page, RowLocalizations, SiteSettings } from '@core/page-tree'
 import { handleServerRequest } from '../../../server/router'
 import {
   getActiveSlot,
@@ -439,6 +440,217 @@ describe('publishDraftSite — Layer A static artefacts', () => {
     // Content is still readable after the flip
     const htmlAfter = await readArtefact(uploadsDir, '/flip')
     expect(htmlAfter).toContain('First publish')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Per-locale bake (Task 7 of the localization phase)
+// ---------------------------------------------------------------------------
+
+describe('publishDraftSite — per-locale bake', () => {
+  let uploadsDir: string
+
+  beforeEach(async () => {
+    uploadsDir = await mkdtemp(join(tmpdir(), 'publish-locale-'))
+  })
+
+  afterEach(async () => {
+    await rm(uploadsDir, { recursive: true, force: true })
+  })
+
+  /** Single-node text page, optionally carrying locale overrides. */
+  function localizedTextPage(
+    id: string,
+    slug: string,
+    text: string,
+    localizations?: RowLocalizations,
+  ): Page {
+    const page = makePage({
+      root: { moduleId: 'base.body', props: {}, children: ['msg'] },
+      msg: { moduleId: 'base.text', props: { text, tag: 'h1' }, children: [] },
+    })
+    page.id = id
+    page.slug = slug
+    page.title = slug
+    if (localizations) page.localizations = localizations
+    return page
+  }
+
+  function notFoundPage(text: string): Page {
+    const page = localizedTextPage('page_404', 'not-found', text)
+    page.title = 'Not found'
+    page.template = { enabled: true, target: { kind: 'notFound' }, priority: 0 }
+    return page
+  }
+
+  const localization: NonNullable<SiteSettings['localization']> = {
+    defaultLocale: 'de',
+    locales: [
+      { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+      { code: 'en', label: 'English', pathPrefix: 'en', published: true, fallback: 'primary' },
+      { code: 'fr', label: 'Français', pathPrefix: 'fr', published: true, fallback: 'hide' },
+    ],
+  }
+
+  /** Fake DB serving one draft site: the given pages + `settings.localization`. */
+  function buildLocaleFakeDb(pages: Page[]) {
+    return createFakeDb(async (sql: string, params: unknown[]): Promise<DbResult> => {
+      const s = sql.replace(/\s+/g, ' ').trim().toLowerCase()
+
+      if (s.startsWith('select id, name, version, enabled, lifecycle_status')) {
+        return { rows: [], rowCount: 0 } // plugin listing for hook bus
+      }
+
+      if (s.includes('from site') && s.includes('select id')) {
+        // `getDraftSite` (server/repositories/site.ts) unwraps
+        // `settings_json.site.settings` — the flat shape a plain
+        // `{ metaTitle, shortcuts }` object at the top level silently falls
+        // back to `DEFAULT_SITE_SETTINGS`, dropping `localization`.
+        return {
+          rows: [{
+            id: 'proj-1',
+            name: 'Test Site',
+            settings_json: {
+              cmsSiteSchemaVersion: 1,
+              site: {
+                settings: {
+                  metaTitle: 'Test Site',
+                  shortcuts: {},
+                  localization,
+                },
+                runtime: {
+                  dependencyLock: { version: 1, packages: {}, updatedAt: 0 },
+                  scripts: {},
+                },
+                breakpoints: [
+                  { id: 'desktop', label: 'Desktop', width: 1440, icon: 'monitor' },
+                ],
+              },
+            },
+            created_at: rowDate('2026-01-01'),
+            updated_at: rowDate('2026-01-01'),
+          }],
+          rowCount: 1,
+        }
+      }
+
+      // listDataRows('pages') / listDataRows('components') — and, distinctly,
+      // listPublishedRowRoutes (no table_id param) all share this SQL shape.
+      if (s.includes('select data_rows.id') && s.includes('from data_rows') && s.includes('order by')) {
+        if (params[0] === 'pages') {
+          return {
+            rows: pages.map((page) => ({
+              id: page.id,
+              table_id: 'pages',
+              slug: page.slug,
+              status: 'draft',
+              cells_json: {
+                title: page.title,
+                slug: page.slug,
+                body: { nodes: page.nodes, rootNodeId: page.rootNodeId },
+                ...(page.template ? {
+                  templateEnabled: page.template.enabled,
+                  templateTarget: page.template.target,
+                  templatePriority: page.template.priority,
+                } : {}),
+              },
+              author_user_id: null,
+              author_email: null,
+              author_display_name: null,
+              author_role_slug: null,
+              author_role_name: null,
+              created_by_user_id: null,
+              created_by_email: null,
+              created_by_display_name: null,
+              created_by_role_slug: null,
+              created_by_role_name: null,
+              updated_by_user_id: null,
+              updated_by_email: null,
+              updated_by_display_name: null,
+              updated_by_role_slug: null,
+              updated_by_role_name: null,
+              published_by_user_id: null,
+              published_by_email: null,
+              published_by_display_name: null,
+              published_by_role_slug: null,
+              published_by_role_name: null,
+              created_at: rowDate('2026-01-01'),
+              updated_at: rowDate('2026-01-01'),
+              published_at: null,
+              scheduled_publish_at: null,
+              deleted_at: null,
+              localizations_json: page.localizations ?? null,
+            })),
+            rowCount: pages.length,
+          }
+        }
+        // components, or listPublishedRowRoutes (no data rows outside 'pages')
+        return { rows: [], rowCount: 0 }
+      }
+
+      if (s.includes('coalesce(max(version_number), 0) + 1')) {
+        return { rows: [{ next_version: 1 }], rowCount: 1 }
+      }
+      if (s.includes('insert into site_snapshots')) {
+        return { rows: [], rowCount: 1 }
+      }
+      if (s.includes('insert into data_row_versions')) {
+        return { rows: [], rowCount: 1 }
+      }
+      if (s.includes('insert into runtime_assets')) {
+        return { rows: [], rowCount: 0 }
+      }
+      if (s.includes('select count') && s.includes('from runtime_assets')) {
+        return { rows: [{ count: 0 }], rowCount: 1 }
+      }
+      if (s.includes('update data_rows') && s.includes("status = 'published'")) {
+        return { rows: [], rowCount: 1 }
+      }
+      if (s.includes('from active_media_storage_adapter')) {
+        return { rows: [], rowCount: 0 }
+      }
+      if (s.includes('count(*) as count from site')) {
+        return { rows: [{ count: 1 }], rowCount: 1 }
+      }
+      if (s.includes('from users') && s.includes('role_id')) {
+        return { rows: [{ count: 1 }], rowCount: 1 }
+      }
+
+      return { rows: [], rowCount: 0 }
+    })
+  }
+
+  it('bakes one artefact per published locale, honoring translated slugs and the hide-rule', async () => {
+    const home = localizedTextPage('page_home', 'index', 'Home DE')
+    const about = localizedTextPage('page_about', 'ueber-uns', 'About DE', { en: { slug: 'about' } })
+    const nf = notFoundPage('Not found DE')
+
+    const db = buildLocaleFakeDb([home, about, nf])
+    const { publishDraftSite } = await import('../../../server/publish/publishSite')
+    const result = await publishDraftSite(db, 'user-1', uploadsDir)
+    expect(result.publishedPages).toBe(3)
+
+    // Default locale (de) — unprefixed, unchanged from pre-localization output.
+    expect(await readArtefact(uploadsDir, '/')).toContain('Home DE')
+    expect(await readArtefact(uploadsDir, '/ueber-uns')).toContain('About DE')
+    expect(await readArtefact(uploadsDir, '/404')).toContain('Not found DE')
+
+    // Secondary locale "en" — fallback "primary": the untranslated home page
+    // still bakes at the locale-prefixed index; "about" bakes at its
+    // explicit translated slug, not the primary one.
+    expect(await readArtefact(uploadsDir, '/en/')).toContain('Home DE')
+    expect(await readArtefact(uploadsDir, '/en/about')).toContain('About DE')
+    expect(await readArtefact(uploadsDir, '/en/404')).toContain('Not found DE')
+    expect(await readArtefact(uploadsDir, '/en/ueber-uns')).toBeNull()
+
+    // Secondary locale "fr" — fallback "hide": neither page carries an `fr`
+    // localizations entry, so NO page artefact bakes for "fr" at all. The 404
+    // artefact is the one exception — it bakes for every published locale
+    // regardless of translation, since it isn't routed content.
+    expect(await readArtefact(uploadsDir, '/fr/')).toBeNull()
+    expect(await readArtefact(uploadsDir, '/fr/ueber-uns')).toBeNull()
+    expect(await readArtefact(uploadsDir, '/fr/about')).toBeNull()
+    expect(await readArtefact(uploadsDir, '/fr/404')).toContain('Not found DE')
   })
 })
 

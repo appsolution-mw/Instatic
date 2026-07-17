@@ -6,7 +6,8 @@
  *   1. `persistDataRowPublish` — one short DB transaction (the data
  *      repository owns all SQL).
  *   2. Layer A — update the row's baked artefact in the ACTIVE slot in
- *      place (and prune the old path when the slug changed).
+ *      place, once per published locale (and prune the old path per locale
+ *      when the effective slug changed).
  *   3. Layer B — bump the publish version so the render cache refreshes.
  *
  * Data access lives in `server/repositories/data/publish.ts`; this module
@@ -16,6 +17,7 @@
 import type { DbClient } from '../db/client'
 import type { DataRow, DataRowVersion } from '@core/data/schemas'
 import { resolveTemplateChain } from '@core/templates'
+import { hasLocaleTranslation, resolveSiteLocales, type ResolvedLocale, type RowLocalizations } from '@core/page-tree'
 import {
   getPublishedDataRowByRoute,
   getRowTableRouteBase,
@@ -80,9 +82,22 @@ async function publishDataRowLocked(
   return { row, version }
 }
 
+/** The effective URL slug for a row under `locale` — the locale's translated
+ * override when one exists, else the given primary slug. The default locale
+ * IS the primary content, so it always uses `primarySlug` directly. */
+function effectiveLocaleSlug(
+  localizations: RowLocalizations | undefined,
+  locale: ResolvedLocale,
+  primarySlug: string,
+): string {
+  if (locale.isDefault) return primarySlug
+  return localizations?.[locale.code]?.slug ?? primarySlug
+}
+
 /**
  * After a successful `persistDataRowPublish` transaction, write (or remove)
- * the disk artefact for the row's entry-template page.
+ * the disk artefact for the row's entry-template page — once per published
+ * locale (mirrors the full-publish row bake in `bakeDataRows.ts`).
  *
  * The artefact is baked whether or not the template is fully static: a static
  * template bakes a complete document; a template with dynamic nodes bakes its
@@ -90,10 +105,18 @@ async function publishDataRowLocked(
  * fragment from `/_instatic/hole/`). Either way HTML + CSS + JS come from disk.
  *
  * Steps:
- *   1. Remove the old artefact if the slug changed (old URL no longer valid).
+ *   1. Remove the old PRIMARY-locale artefact if the primary slug changed
+ *      (old URL no longer valid) — unchanged from before localization.
  *   2. Look up the table route info and site snapshot.
- *   3. Render through the template (stamping `publishVersion`) and write the
- *      artefact into the active slot.
+ *   3. Per published locale: remove the old artefact if THIS locale's
+ *      effective slug moved (a locale with no override inherits a primary
+ *      rename; there's no stored "previous localizations", so the old
+ *      effective slug is derived from the OLD primary slug + the row's
+ *      CURRENT locale override — the same override the new slug uses, so an
+ *      unchanged override never triggers a spurious removal); skip baking
+ *      (and remove any stale artefact) when the hide-rule applies; otherwise
+ *      render through the template (stamping `publishVersion` + `locale`)
+ *      and write the artefact into the active slot.
  */
 async function writeDataRowArtefact(
   db: DbClient,
@@ -105,7 +128,8 @@ async function writeDataRowArtefact(
   const tableInfo = await getRowTableRouteInfo(db, publishedRow.id)
   if (!tableInfo) return
 
-  // Remove old artefact when the slug changed (old URL is now stale).
+  // Remove the old PRIMARY-locale artefact when the row's primary slug
+  // changed (old URL is now stale) — unchanged from before localization.
   if (previousRoute && previousRouteChanged(previousRoute, publishedRow.slug)) {
     const oldPath = publicDataPath(previousRoute.routeBase, previousRoute.slug)
     await removeArtefactInPlace(uploadsDir, oldPath).catch((err) => {
@@ -125,35 +149,95 @@ async function writeDataRowArtefact(
   const publishedDataRow = await getPublishedDataRowByRoute(db, tableInfo.tableRouteBase, publishedRow.slug)
   if (!publishedDataRow) return
 
-  const newPath = publicDataPath(tableInfo.tableRouteBase, publishedRow.slug)
-  const syntheticUrl = new URL(`http://localhost${newPath}`)
-  const rendered = await renderPublishedDataRowTemplate(siteSnapshot, publishedDataRow, {
-    db,
-    url: syntheticUrl,
-    publishVersion,
-  })
-  if (!rendered) return
+  const publishedLocales = resolveSiteLocales(siteSnapshot.site.settings).filter((l) => l.published)
 
-  const html = await applyPublishedHtmlPipeline(rendered, db)
-  await updateArtefactInPlace(uploadsDir, newPath, html)
+  for (const locale of publishedLocales) {
+    const newSlug = effectiveLocaleSlug(publishedDataRow.localizations, locale, publishedRow.slug)
+    const newPath = locale.basePath + publicDataPath(tableInfo.tableRouteBase, newSlug)
+
+    // Secondary-locale stale-path cleanup: a locale with no slug override
+    // inherits the primary slug, so a primary rename also moves its
+    // effective URL. Mirrors the primary-locale removal above, generalized
+    // per locale.
+    if (!locale.isDefault && previousRoute) {
+      const oldSlug = effectiveLocaleSlug(publishedDataRow.localizations, locale, previousRoute.slug)
+      if (previousRouteChanged({ slug: oldSlug, routeBase: previousRoute.routeBase }, newSlug)) {
+        const oldPath = locale.basePath + publicDataPath(previousRoute.routeBase, oldSlug)
+        await removeArtefactInPlace(uploadsDir, oldPath).catch((err) => {
+          console.error('[publish:row] failed to remove stale artefact at', oldPath, err)
+        })
+      }
+    }
+
+    // `fallback: 'hide'` policy: a secondary locale with no translation entry
+    // at all for this row is not routable there. Remove any stale artefact at
+    // the current path (e.g. the translation was just deleted) instead of
+    // (re)writing one the router would never resolve to.
+    if (!locale.isDefault && locale.fallback === 'hide' && !hasLocaleTranslation(publishedDataRow.localizations, locale.code)) {
+      await removeArtefactInPlace(uploadsDir, newPath).catch((err) => {
+        console.error('[publish:row] failed to remove hidden-locale artefact at', newPath, err)
+      })
+      continue
+    }
+
+    const syntheticUrl = new URL(`http://localhost${newPath}`)
+    const rendered = await renderPublishedDataRowTemplate(siteSnapshot, publishedDataRow, {
+      db,
+      url: syntheticUrl,
+      publishVersion,
+      locale,
+    })
+    if (!rendered) continue
+
+    const html = await applyPublishedHtmlPipeline(rendered, db)
+    await updateArtefactInPlace(uploadsDir, newPath, html)
+  }
+}
+
+/** The implicit single locale used when no published site snapshot exists yet
+ * — matches `resolveSiteLocales`'s single-locale default (`basePath: ''`), so
+ * a `removeDataRowArtefact` call in that edge case still prunes the one path
+ * a pre-localization publish could ever have baked. */
+const IMPLICIT_DEFAULT_LOCALE: ResolvedLocale = {
+  code: 'default',
+  label: 'default',
+  basePath: '',
+  published: true,
+  fallback: 'primary',
+  isDefault: true,
 }
 
 /**
- * Remove a data row's baked Layer-A artefact from the active slot. Called when
- * a row leaves public visibility (unpublish, revert-to-draft, soft-delete) so
- * the static file stops being served — Layer A reads the disk slot with no
+ * Remove a data row's baked Layer-A artefact from the active slot — for
+ * EVERY published locale the row could have been baked under. Called when a
+ * row leaves public visibility (unpublish, revert-to-draft, soft-delete) so
+ * the static files stop being served — Layer A reads the disk slot with no
  * publishVersion awareness, so without this a retracted row stays public
  * (ISS-039). The route is resolved WITHOUT the `deleted_at is null` filter so
  * it still works after a soft delete. Best-effort: unresolved route or missing
  * file is a no-op (removeArtefactInPlace never throws on a missing file).
+ *
+ * `localizations` is the row's translation map (as of the version being
+ * retracted) — pass it so a locale-specific translated slug prunes the right
+ * path; omit it (or pass `null`) to prune every locale at the primary slug.
  */
 export async function removeDataRowArtefact(
   db: DbClient,
   uploadsDir: string,
   rowId: string,
   slug: string,
+  localizations?: RowLocalizations | null,
 ): Promise<void> {
   const routeBase = await getRowTableRouteBase(db, rowId)
   if (routeBase === null) return
-  await removeArtefactInPlace(uploadsDir, publicDataPath(routeBase, slug))
+
+  const siteSnapshot = await getLatestPublishedSiteSnapshot(db)
+  const publishedLocales = siteSnapshot
+    ? resolveSiteLocales(siteSnapshot.site.settings).filter((l) => l.published)
+    : [IMPLICIT_DEFAULT_LOCALE]
+
+  for (const locale of publishedLocales) {
+    const localeSlug = effectiveLocaleSlug(localizations ?? undefined, locale, slug)
+    await removeArtefactInPlace(uploadsDir, locale.basePath + publicDataPath(routeBase, localeSlug))
+  }
 }

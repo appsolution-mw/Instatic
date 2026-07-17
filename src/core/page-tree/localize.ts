@@ -21,6 +21,22 @@ export function localizedPageSlug(page: Page, localeCode: string, isDefault: boo
   return slug && slug.trim() !== '' ? slug : page.slug
 }
 
+/**
+ * True when `localizations` carries ANY entry at all for `localeCode` — the
+ * page/row has been translated into this locale in SOME form: a slug
+ * override, content (tree/cell) overrides, SEO, or any combination. This is
+ * the single definition of "translated" behind the `fallback: 'hide'` policy
+ * (a content-only translation with no slug override still counts) — shared by
+ * the public router's secondary-locale route resolution and every publish-time
+ * bake path so the two can never drift on what counts as hidden.
+ */
+export function hasLocaleTranslation(
+  localizations: RowLocalizations | undefined,
+  localeCode: string,
+): boolean {
+  return localizations?.[localeCode] !== undefined
+}
+
 export function localizedSeo(
   localizations: RowLocalizations | undefined,
   localeCode: string,
