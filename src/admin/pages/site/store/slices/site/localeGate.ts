@@ -81,6 +81,32 @@ function nodeHasTranslatableSurface(node: PageNode): boolean {
 }
 
 /**
+ * The EFFECTIVE value of a node prop under the active locale: the secondary
+ * locale's override when one exists, else the primary `node.props` value.
+ *
+ * This is the read-side twin of `buildMutateNodeProps`' redirect — anything that
+ * seeds an edit session from "the value the user is looking at" (inline text
+ * editing, and any future field editors) MUST read through here. Seeding from
+ * primary `node.props` while a translation override exists would replace the
+ * translated copy on screen with primary text and then commit THAT back as the
+ * override — silently destroying the existing translation.
+ */
+export function effectiveNodePropValue(
+  state: Pick<EditorStore, 'site' | 'activeDocument' | 'activePageId' | 'activeLocale'>,
+  node: PageNode,
+  propKey: string,
+): unknown {
+  const locale = activeSecondaryLocale(state)
+  if (locale !== null) {
+    const pageId = resolveActivePageId(state)
+    const page = pageId ? state.site?.pages.find((p) => p.id === pageId) : undefined
+    const overrides = page?.localizations?.[locale]?.tree?.[node.id]
+    if (overrides && propKey in overrides) return overrides[propKey]
+  }
+  return node.props[propKey]
+}
+
+/**
  * True when `nodeId` should be marked "untranslated" in the canvas: a secondary
  * locale is active on a page document, the node has a translatable surface, and
  * the PRIMARY page has no override entry for it yet.

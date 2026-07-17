@@ -195,6 +195,51 @@ describe('selectNodeLocaleUntranslated', () => {
 // ---------------------------------------------------------------------------
 
 describe('inline text editing in secondary locale', () => {
+  it('seeds from the EXISTING override, not the primary copy (no translation loss)', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    const bpId = useEditorStore.getState().site!.breakpoints[0].id
+
+    useEditorStore.getState().startInlineEdit('text-1', bpId)
+    // The contentEditable is seeded from initialValue — it must be the
+    // translated copy the canvas shows, never the primary text (which would
+    // then be committed back as the override, destroying the translation).
+    expect(useEditorStore.getState().activeInlineEdit?.initialValue).toBe('Hallo')
+
+    // Committing an edit updates the override; primary props stay untouched.
+    useEditorStore.getState().applyInlineEditValue('Hallo!')
+    useEditorStore.getState().endInlineEdit()
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo!')
+    expect(page().nodes['text-1'].props.text).toBe('Hello')
+  })
+
+  it('re-committing the unchanged override value never marks the session committed', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    // A separate edit whose history entry cancel() must NOT swallow.
+    useEditorStore.getState().updateNodeProps('btn-1', { label: 'Klick' })
+    const bpId = useEditorStore.getState().site!.breakpoints[0].id
+
+    useEditorStore.getState().startInlineEdit('text-1', bpId)
+    // Value equals the override (though it differs from primary 'Hello') —
+    // the write no-ops, so committed must stay false and cancel must not
+    // undo() the button edit above.
+    useEditorStore.getState().applyInlineEditValue('Hallo')
+    expect(useEditorStore.getState().activeInlineEdit?.committed).toBe(false)
+    useEditorStore.getState().cancelInlineEdit()
+    expect(page().localizations?.de?.tree?.['btn-1']?.label).toBe('Klick')
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+  })
+
+  it('seeds from primary in primary mode (unchanged behaviour)', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('text-1', { text: 'Hallo' })
+    useEditorStore.getState().setActiveLocale('en')
+    const bpId = useEditorStore.getState().site!.breakpoints[0].id
+    useEditorStore.getState().startInlineEdit('text-1', bpId)
+    expect(useEditorStore.getState().activeInlineEdit?.initialValue).toBe('Hello')
+  })
+
   it('lands the override, shows it in the overlay, and clears untranslated', () => {
     loadDe()
     const bpId = useEditorStore.getState().site!.breakpoints[0].id

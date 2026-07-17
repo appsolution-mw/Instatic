@@ -17,6 +17,7 @@
 import { registry } from '@core/module-engine'
 import type { EditorStoreSliceCreator } from '@site/store/types'
 import { getActiveTree } from './selectionSlice'
+import { effectiveNodePropValue } from './site/localeGate'
 
 interface ActiveInlineEdit {
   nodeId: string
@@ -74,7 +75,11 @@ export const createInlineEditSlice: EditorStoreSliceCreator<InlineEditSlice> = (
     // A dynamically-bound prop isn't literal-editable — the binding would
     // overwrite every keystroke in the canvas preview.
     if (node.dynamicBindings?.[spec.prop]) return
-    const value = node.props[spec.prop]
+    // Seed from the EFFECTIVE value — the secondary-locale override when one
+    // exists, else primary. The canvas shows the overlaid (translated) text;
+    // seeding from primary would replace it in the contentEditable and commit
+    // primary copy back as the override, destroying the translation.
+    const value = effectiveNodePropValue(state, node, spec.prop)
     if (typeof value !== 'string') {
       console.warn(
         `[canvas] inline edit aborted: prop "${spec.prop}" on node "${nodeId}" is not a string`,
@@ -103,9 +108,13 @@ export const createInlineEditSlice: EditorStoreSliceCreator<InlineEditSlice> = (
     const node = getActiveTree(state)?.nodes[session.nodeId]
     if (!node) return
     // `committed` flips only on a REAL change — updateNodeProps no-ops equal
-    // values (recordPatchChanges), and cancel must not undo() unless this
-    // session actually pushed a history entry.
-    const changed = !Object.is(node.props[session.prop], value)
+    // values, and cancel must not undo() unless this session actually pushed a
+    // history entry. Compare against the EFFECTIVE value (locale override when
+    // present): in secondary mode the write lands in the override bag, so a
+    // value equal to the override is a no-op even when it differs from primary
+    // — comparing against primary would set `committed` without a history
+    // entry and make cancel undo() someone else's edit.
+    const changed = !Object.is(effectiveNodePropValue(state, node, session.prop), value)
     state.updateNodeProps(session.nodeId, { [session.prop]: value })
     if (changed && !session.committed) {
       set((s) => {
