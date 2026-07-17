@@ -61,9 +61,12 @@ export function activeSecondaryLocale(
 
 /**
  * Registry-bound translatable-prop predicate: a prop is translatable when its
- * module's control is text-like. Unregistered modules yield `false`.
+ * module's control is text-like. Unregistered modules yield `false`. Exported so
+ * the store's translation-status selectors compose the identical predicate the
+ * prop-write redirect and `stampLocaleSourceHash` use — a divergent predicate
+ * would make a page read `outdated` forever against a hash it can never match.
  */
-function isTranslatablePropKey(nodeType: string, propKey: string): boolean {
+export function isTranslatablePropKey(nodeType: string, propKey: string): boolean {
   return isTranslatableProp(registry.get(nodeType), propKey)
 }
 

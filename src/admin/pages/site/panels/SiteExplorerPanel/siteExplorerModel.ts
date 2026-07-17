@@ -17,6 +17,13 @@ export interface SiteExplorerTreeItem<TTarget> {
   pinned?: boolean
   ariaLabel: string
   target: TTarget
+  /**
+   * Id of the routable page this row represents, when the row should carry a
+   * translation-status badge. Set only for the pages section; templates and
+   * non-page rows leave it undefined. Kept as an explicit field (rather than
+   * narrowing `target`) so the generic row renderer stays target-agnostic.
+   */
+  statusPageId?: string
 }
 
 export interface SiteExplorerTreeFolder {

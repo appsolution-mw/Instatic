@@ -8,8 +8,58 @@ import { publishCmsMediaAssetCreated } from '@admin/pages/media/mediaAssetEvents
 import { normalizeCmsMediaAsset } from '@core/persistence/cmsMedia'
 import { useEditorStore } from '@site/store/store'
 import { makeNode, makePage, makeSite } from '../fixtures'
+import { DEFAULT_SITE_SETTINGS } from '@core/page-tree'
+import type { SiteSettings } from '@core/page-tree'
 import type { VisualComponent } from '@core/visualComponents'
 import '@modules/base/index'
+
+function twoLocaleSettings(): SiteSettings {
+  const settings = structuredClone(DEFAULT_SITE_SETTINGS)
+  settings.localization = {
+    defaultLocale: 'en',
+    locales: [
+      { code: 'en', label: 'English', published: true, fallback: 'primary' },
+      { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+    ],
+  }
+  return settings
+}
+
+/**
+ * Loads a two-page localized site:
+ *   - `page-fresh`   — no localization entry → 'missing'.
+ *   - `page-stale`   — an override with no `sourceHash` → 'outdated'.
+ * With `activeLocale`, controls whether badges show at all.
+ */
+function loadLocalizedSite(activeLocale: string | null) {
+  const fresh = makePage({
+    id: 'page-fresh',
+    title: 'Fresh',
+    slug: 'fresh',
+    rootNodeId: 'root-fresh',
+    nodes: {
+      'root-fresh': makeNode({ id: 'root-fresh', moduleId: 'base.body', children: ['text-fresh'] }),
+      'text-fresh': makeNode({ id: 'text-fresh', moduleId: 'base.text', props: { text: 'Hello' } }),
+    },
+  })
+  const stale = makePage({
+    id: 'page-stale',
+    title: 'Stale',
+    slug: 'stale',
+    rootNodeId: 'root-stale',
+    nodes: {
+      'root-stale': makeNode({ id: 'root-stale', moduleId: 'base.body', children: ['text-stale'] }),
+      'text-stale': makeNode({ id: 'text-stale', moduleId: 'base.text', props: { text: 'Hello' } }),
+    },
+    localizations: { de: { tree: { 'text-stale': { text: 'Hallo' } } } },
+  })
+
+  useEditorStore.setState({
+    site: makeSite({ pages: [fresh, stale], settings: twoLocaleSettings() }),
+    activePageId: 'page-fresh',
+    activeLocale,
+  } as Parameters<typeof useEditorStore.setState>[0])
+}
 
 afterEach(cleanup)
 
@@ -1146,5 +1196,28 @@ describe('SiteExplorerPanel', () => {
     } finally {
       globalThis.fetch = originalFetch
     }
+  })
+})
+
+describe('SiteExplorerPanel — translation status badges', () => {
+  it('shows no badge in primary mode', () => {
+    loadLocalizedSite(null)
+    render(<SiteExplorerPanel sectionGroup="site" />)
+    expect(screen.queryByText('Untranslated')).toBeNull()
+    expect(screen.queryByText('Outdated')).toBeNull()
+  })
+
+  it("flags an untranslated page 'Untranslated' with a locale-named label", () => {
+    loadLocalizedSite('de')
+    render(<SiteExplorerPanel sectionGroup="site" />)
+    const badge = screen.getByText('Untranslated')
+    expect(badge.getAttribute('aria-label')).toBe('Not translated into Deutsch')
+  })
+
+  it("flags a drifted translation 'Outdated'", () => {
+    loadLocalizedSite('de')
+    render(<SiteExplorerPanel sectionGroup="site" />)
+    const badge = screen.getByText('Outdated')
+    expect(badge.getAttribute('aria-label')).toBe('Translation into Deutsch is outdated')
   })
 })

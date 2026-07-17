@@ -538,6 +538,7 @@ export function SiteExplorerPanel({
         pinned: isHomePage(page),
         ariaLabel: `Open page ${page.title}`,
         target: { kind: 'page', id: page.id, title: page.title, slug: page.slug },
+        statusPageId: page.id,
       })),
     )
     : null

@@ -16,6 +16,7 @@ import {
 import type { SiteExplorerSectionId } from '@core/page-tree'
 import type { SiteExplorerTreeFolder, SiteExplorerTreeItem } from './siteExplorerModel'
 import type { SiteExplorerDragData, SiteExplorerDropData, SiteExplorerDropPosition } from './useSiteExplorerDnd'
+import { TranslationStatusChip } from './TranslationStatusChip'
 import styles from './SiteExplorerPanel.module.css'
 
 interface ExplorerFolderRowProps {
@@ -272,6 +273,7 @@ export function ExplorerItemRow<TTarget>({
           <TreeIconSlot icon={item.icon} iconSize={12} />
           <TreeLabelGroup>
             <TreeLabel>{item.label}</TreeLabel>
+            {item.statusPageId && <TranslationStatusChip pageId={item.statusPageId} />}
             {item.meta && <TreeMeta>{item.meta}</TreeMeta>}
           </TreeLabelGroup>
         </Button>

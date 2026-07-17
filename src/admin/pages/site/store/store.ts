@@ -1,10 +1,10 @@
 import { create } from 'zustand'
 import { mutative } from 'zustand-mutative'
 import { subscribeWithSelector } from 'zustand/middleware'
-import type { Page } from '@core/page-tree'
-import { localizePage } from '@core/page-tree'
+import type { Page, TranslationStatus } from '@core/page-tree'
+import { localizePage, resolveSiteLocales, translationStatusFor } from '@core/page-tree'
 import { flattenVCToVirtualPage } from '@core/visualComponents'
-import { activeSecondaryLocale, isNodeLocaleUntranslated, hasNodeLocaleOverride } from './slices/site/localeGate'
+import { activeSecondaryLocale, isNodeLocaleUntranslated, hasNodeLocaleOverride, isTranslatablePropKey } from './slices/site/localeGate'
 import type { EditorStore } from './types'
 import { createSiteSlice } from './slices/siteSlice'
 import { createSelectionSlice } from './slices/selectionSlice'
@@ -298,6 +298,54 @@ export const selectNodeLocaleUntranslated = (s: EditorStore, nodeId: string): bo
  */
 export const selectNodeHasLocaleOverride = (s: EditorStore, nodeId: string): boolean =>
   hasNodeLocaleOverride(s, nodeId)
+
+// ---------------------------------------------------------------------------
+// selectPageTranslationStatus — Site Explorer per-page translation badges.
+//
+// Each visible page row's badge subscribes to this selector, so every store set
+// re-runs it once per row. Without a memo each run would re-hash that page's
+// whole translatable surface. Keyed on page identity: Mutative copy-on-write
+// replaces the page reference on ANY change to it (its `localizations` live
+// inside the page), so a stale hash is impossible; the stored `locale` guards a
+// locale switch on an otherwise-unchanged page. WeakMap so evicted pages are
+// collected. Same single-slot-per-input rationale as `_activePageCache`.
+// ---------------------------------------------------------------------------
+
+const _pageTranslationStatusCache = new WeakMap<Page, { locale: string; status: TranslationStatus }>()
+
+/**
+ * Translation status of `pageId` under the active SECONDARY locale, or `null`
+ * when no badge should show: primary mode (no secondary locale active), the page
+ * is gone, or it is a template. Templates are not directly routable, so their
+ * translation state is not surfaced in the explorer. Uses the same registry-bound
+ * predicate (`isTranslatablePropKey`) that stamps the source hash, so `current`
+ * and `outdated` compare like against like.
+ */
+export const selectPageTranslationStatus = (
+  s: EditorStore,
+  pageId: string,
+): TranslationStatus | null => {
+  const locale = activeSecondaryLocale(s)
+  if (locale === null) return null
+  const page = s.site?.pages.find((p) => p.id === pageId)
+  if (!page || page.template) return null
+  const cached = _pageTranslationStatusCache.get(page)
+  if (cached && cached.locale === locale) return cached.status
+  const status = translationStatusFor(page, locale, isTranslatablePropKey)
+  _pageTranslationStatusCache.set(page, { locale, status })
+  return status
+}
+
+/**
+ * Human label of the active secondary locale (e.g. `"Deutsch"`), or `null` in
+ * primary mode. Feeds the explorer badge tooltip / aria-label
+ * ("Not translated into Deutsch") so the status carries the locale it refers to.
+ */
+export const selectActiveSecondaryLocaleLabel = (s: EditorStore): string | null => {
+  const locale = activeSecondaryLocale(s)
+  if (locale === null || !s.site) return null
+  return resolveSiteLocales(s.site.settings).find((l) => l.code === locale)?.label ?? locale
+}
 
 /**
  * Select the currently selected PageNode.
