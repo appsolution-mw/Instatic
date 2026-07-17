@@ -784,6 +784,128 @@ describe('LayerNodeContextMenu — Hide / Unhide', () => {
   })
 })
 
+// ---------------------------------------------------------------------------
+// Reset translation override (P2-5)
+// ---------------------------------------------------------------------------
+
+/**
+ * The "Reset translation override" item is gated by `selectNodeHasLocaleOverride`:
+ * offered only for a SINGLE node that carries `localizations[locale].tree[nodeId]`
+ * on the primary page while that secondary locale is active. Clicking it prunes
+ * the override via `resetNodeLocaleOverride` and closes the menu.
+ */
+describe('LayerNodeContextMenu — Reset translation override', () => {
+  const RESET_LABEL = /^reset translation override$/i
+
+  function setupLocalizedPage(opts: { withOverride: boolean } = { withOverride: true }) {
+    localStorage.clear()
+    const home = makePage({
+      id: 'page-loc',
+      title: 'Home',
+      slug: 'index',
+      rootNodeId: 'root',
+      nodes: {
+        root: makeNode({ id: 'root', moduleId: 'base.body', children: ['txt', 'other'] }),
+        txt: makeNode({ id: 'txt', moduleId: 'base.text', props: { text: 'Hello' } }),
+        other: makeNode({ id: 'other', moduleId: 'base.text', props: { text: 'World' } }),
+      },
+      ...(opts.withOverride
+        ? { localizations: { de: { tree: { txt: { text: 'Hallo' } } } } }
+        : {}),
+    })
+    const site = makeSite({ pages: [home], files: [], visualComponents: [] })
+    site.settings.localization = {
+      defaultLocale: 'en',
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+      ],
+    }
+    useEditorStore.setState({
+      site,
+      activePageId: 'page-loc',
+      selectedNodeId: 'txt',
+      selectedNodeIds: [],
+      hoveredNodeId: null,
+      activeDocument: null,
+      activeLocale: null,
+      _historyPast: [],
+      _historyFuture: [],
+      canUndo: false,
+      canRedo: false,
+      hasUnsavedChanges: false,
+    } as Parameters<typeof useEditorStore.setState>[0])
+  }
+
+  function renderResetMenu(nodeId: string, onClose: () => void = noop) {
+    return render(
+      <LayerNodeContextMenu
+        x={100}
+        y={200}
+        nodeId={nodeId}
+        onClose={onClose}
+        onDelete={noop}
+        onDuplicate={noop}
+        onRename={noop}
+        onWrapInContainer={noop}
+        onCopy={noop}
+        onCut={noop}
+        onPaste={noop}
+      />,
+    )
+  }
+
+  it('shows for a single node WITH an override while a secondary locale is active', () => {
+    setupLocalizedPage()
+    useEditorStore.getState().setActiveLocale('de')
+    renderResetMenu('txt')
+    expect(screen.getByRole('menuitem', { name: RESET_LABEL })).toBeDefined()
+  })
+
+  it('is hidden in primary mode even when the override exists', () => {
+    setupLocalizedPage()
+    // activeLocale stays null — primary editing.
+    renderResetMenu('txt')
+    expect(screen.queryByRole('menuitem', { name: RESET_LABEL })).toBeNull()
+  })
+
+  it('is hidden for a node WITHOUT an override in secondary mode', () => {
+    setupLocalizedPage()
+    useEditorStore.getState().setActiveLocale('de')
+    // `other` has no entry in localizations.de.tree.
+    renderResetMenu('other')
+    expect(screen.queryByRole('menuitem', { name: RESET_LABEL })).toBeNull()
+  })
+
+  it('is hidden on multi-select even when the clicked node has an override', () => {
+    setupLocalizedPage()
+    useEditorStore.getState().setActiveLocale('de')
+    useEditorStore.setState({
+      selectedNodeId: 'txt',
+      selectedNodeIds: ['txt', 'other'],
+    } as Parameters<typeof useEditorStore.setState>[0])
+    renderResetMenu('txt')
+    expect(screen.queryByRole('menuitem', { name: RESET_LABEL })).toBeNull()
+  })
+
+  it('clicking it removes the override and closes the menu', () => {
+    setupLocalizedPage()
+    useEditorStore.getState().setActiveLocale('de')
+    let closed = false
+    renderResetMenu('txt', () => { closed = true })
+
+    act(() => {
+      fireEvent.click(screen.getByRole('menuitem', { name: RESET_LABEL }))
+    })
+
+    const page = useEditorStore.getState().site?.pages.find((p) => p.id === 'page-loc')
+    // The override entry is pruned; the primary copy is untouched.
+    expect(page?.localizations?.de?.tree?.txt).toBeUndefined()
+    expect(page?.nodes.txt.props.text).toBe('Hello')
+    expect(closed).toBe(true)
+  })
+})
+
 describe('LayerNodeContextMenu — multi-delete confirmation', () => {
   function setupMultiSelection() {
     localStorage.clear()

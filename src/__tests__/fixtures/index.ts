@@ -133,6 +133,7 @@ export function makePage(overrides: Partial<Page> = {}): Page {
     rootNodeId: rootId,
     nodes,
     template: overrides.template,
+    localizations: overrides.localizations,
   }
 }
 
