@@ -51,7 +51,12 @@ function localizedSettings(): SiteSettings {
 function localizedSite(): SiteDocument {
   const root = makeNode({ id: 'root', moduleId: 'base.body', children: ['text-1', 'btn-1'] })
   const text = makeNode({ id: 'text-1', moduleId: 'base.text', props: { text: 'Hello' } })
-  const btn = makeNode({ id: 'btn-1', moduleId: 'base.button', props: { label: 'Click', href: '/x' } })
+  const btn = makeNode({
+    id: 'btn-1',
+    moduleId: 'base.button',
+    props: { label: 'Click', href: '/x' },
+    classIds: ['cls-a', 'cls-b'],
+  })
   const page = makePage({
     id: 'page-1',
     slug: 'index',
@@ -237,6 +242,21 @@ describe('secondary-locale structural gating', () => {
     expect(page().nodes['text-1'].breakpointOverrides[bpId]).toBeUndefined()
   })
 
+  it('blocks addNodeClass, leaving classIds untouched', () => {
+    loadDe()
+    useEditorStore.getState().addNodeClass('text-1', 'cls-x')
+    expect(page().nodes['text-1'].classIds).toEqual([])
+    expect(toasts.some((t) => t.kind === 'warning')).toBe(true)
+  })
+
+  it('blocks removeNodeClass and reorderNodeClasses', () => {
+    loadDe()
+    useEditorStore.getState().removeNodeClass('btn-1', 'cls-a')
+    useEditorStore.getState().reorderNodeClasses('btn-1', 0, 1)
+    expect(page().nodes['btn-1'].classIds).toEqual(['cls-a', 'cls-b'])
+    expect(toasts.some((t) => t.kind === 'warning')).toBe(true)
+  })
+
   it('blocks toggleNodeLocked and toggleNodeHidden', () => {
     loadDe()
     useEditorStore.getState().toggleNodeLocked('text-1')
@@ -263,6 +283,12 @@ describe('primary mode (activeLocale null)', () => {
     const id = useEditorStore.getState().insertNode('base.text', {}, 'root')
     expect(id).not.toBe('')
     expect(page().nodes[id]).toBeDefined()
+  })
+
+  it('allows class assignment', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    useEditorStore.getState().addNodeClass('text-1', 'cls-x')
+    expect(page().nodes['text-1'].classIds).toEqual(['cls-x'])
   })
 })
 
