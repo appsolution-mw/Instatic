@@ -32,22 +32,21 @@
  */
 import { Type, type Static } from '@core/utils/typeboxHelpers'
 import type { DbClient } from '../../db/client'
-import type { CoreCapability } from '../../auth/capabilities'
 import { requireCapability, userHasAnyCapability } from '../../auth/authz'
 import { badRequest, jsonResponse, readValidatedBody } from '../../http'
 import { getDataRow, getDataTable } from '../../repositories/data'
 import { getDraftSite } from '../../repositories/site'
 import { resolveSiteLocales, LocaleContentOverrideSchema } from '@core/page-tree'
-import { pageFromRow } from '@core/data/pageFromRow'
-import { translatePage, translateRow, applyTranslationPatch, type TranslateResult } from '../../ai/translate'
+import {
+  translateTarget,
+  applyTranslationPatch,
+  PAGE_WRITE_CAPS,
+  ROW_WRITE_CAPS,
+  type TranslateResult,
+} from '../../ai/translate'
 import { AiNotConfiguredError, AiStructuredCallError } from '../../ai/structured'
 import { hasEditorBridge } from '../../ai/mcp/editorBridge'
 import { CMS_API_PREFIX } from './shared'
-
-// Mirrors `update_page_content` (SITE_CONTENT_CAPS in tools/site/writeTools.ts).
-const PAGE_WRITE_CAPS: readonly CoreCapability[] = ['site.content.edit', 'site.structure.edit']
-// Mirrors `content_update_document` (DOCUMENT_EDIT_CAPS in tools/content/writeTools.ts).
-const ROW_WRITE_CAPS: readonly CoreCapability[] = ['content.edit.own', 'content.edit.any', 'content.manage']
 
 const PAGES_TABLE_ID = 'pages'
 
@@ -145,8 +144,9 @@ export async function handleTranslateRoutes(req: Request, db: DbClient): Promise
       if (row.tableId !== PAGES_TABLE_ID) {
         return badRequest(`Row "${body.target.id}" is not a page`)
       }
-      result = await translatePage(db, {
-        page: pageFromRow(row),
+      result = await translateTarget(db, {
+        kind: 'page',
+        row,
         siteSettings,
         targetLocale: body.locale,
         mode: body.mode,
@@ -168,11 +168,10 @@ export async function handleTranslateRoutes(req: Request, db: DbClient): Promise
             : `Rows of the "${table.slug}" system table cannot be translated`,
         )
       }
-      result = await translateRow(db, {
-        cells: row.cells,
-        slug: row.slug,
-        localizations: row.localizations,
-        fields: table.fields,
+      result = await translateTarget(db, {
+        kind: 'row',
+        row,
+        table,
         siteSettings,
         targetLocale: body.locale,
         mode: body.mode,

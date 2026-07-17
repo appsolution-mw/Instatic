@@ -400,6 +400,11 @@ export async function activateInstalledServerPlugins(
   const { startPublishScheduler } = await import('../publish/publishScheduler')
   startPublishScheduler(db, uploadsDir)
 
+  // Bulk AI-translation runs — same idempotency contract; the leader-locked
+  // tick advances any `running` translation_runs row a bounded batch at a time.
+  const { startBulkTranslationScheduler } = await import('../ai/translate/bulkRunner')
+  startBulkTranslationScheduler(db)
+
   const results = await listInstalledPlugins(db)
   for (const result of results) {
     // Phase: manifest-validation — the stored manifest_json failed to parse.

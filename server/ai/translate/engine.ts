@@ -128,7 +128,12 @@ const EMPTY_USAGE: StructuredUsage = {
 // Page translation
 // ---------------------------------------------------------------------------
 
-const pagePropPredicate = (nodeType: string, propKey: string): boolean =>
+/**
+ * Page prop predicate — true for a translatable prop of a base module. Exported
+ * so the bulk runner's candidacy enumeration hashes the SAME surface the engine
+ * translates (a divergent predicate would mis-classify pending items).
+ */
+export const pageTranslatablePropPredicate = (nodeType: string, propKey: string): boolean =>
   isTranslatableProp(registry.get(nodeType), propKey)
 
 export async function translatePage(
@@ -137,7 +142,7 @@ export async function translatePage(
 ): Promise<TranslateResult> {
   const { page, siteSettings, targetLocale, mode, seo, signal, actorUserId } = opts
 
-  const surface = collectTranslatableSurface(page, pagePropPredicate)
+  const surface = collectTranslatableSurface(page, pageTranslatablePropPredicate)
   const inventory = buildPageInventory(surface, page.localizations?.[targetLocale], mode, seo)
   if (inventory.items.length === 0) {
     return emptyResult(inventory)
@@ -174,7 +179,12 @@ export async function translatePage(
 // Row translation
 // ---------------------------------------------------------------------------
 
-function rowFieldPredicate(fields: readonly DataField[]): (fieldId: string) => boolean {
+/**
+ * Row field predicate — true for a translatable cell of `fields` (excluding the
+ * slug, carried separately). Exported for the bulk runner's candidacy
+ * enumeration, for the same reason as `pageTranslatablePropPredicate`.
+ */
+export function rowTranslatableFieldPredicate(fields: readonly DataField[]): (fieldId: string) => boolean {
   const byId = new Map(fields.map((field) => [field.id, field]))
   return (fieldId: string): boolean => {
     // The slug is carried as the surface's dedicated `slug` key, never a cell.
@@ -191,7 +201,7 @@ export async function translateRow(
   const { cells, slug, localizations, fields, siteSettings, targetLocale, mode, seo, signal, actorUserId } =
     opts
 
-  const predicate = rowFieldPredicate(fields)
+  const predicate = rowTranslatableFieldPredicate(fields)
   const surface = collectTranslatableRowSurface(cells, slug, predicate)
   const inventory = buildRowInventory(surface, localizations?.[targetLocale], mode, seo)
   if (inventory.items.length === 0) {
