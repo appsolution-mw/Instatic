@@ -34,6 +34,7 @@ import { injectNodeClassIds, injectNodeId, injectNodeInlineStyles } from './clas
 import { renderVisualComponentRef } from './renderVisualComponentRef'
 import { renderLoop } from './renderLoop'
 import { resolveAutoSizes } from './sizesResolver'
+import { buildLocaleNav } from './localeNav'
 import { sanitizeRichtext } from '@core/sanitize'
 import type {
   RenderConfig,
@@ -119,6 +120,24 @@ function attachResolvedAutoSizes(
 }
 
 /**
+ * Pre-resolve the visitor-facing language nav for `base.locale-switcher`. The
+ * resolved shape lands on `props._resolvedLocaleNav`; the module's pure
+ * render() turns it into a JS-free `<nav>` of per-locale links. Absent (single
+ * published locale) means the module renders nothing. Injected AFTER
+ * escapeProps — the module HTML-escapes each label/code and `safeUrl()`s each
+ * href itself.
+ */
+function attachResolvedLocaleNav(
+  safeProps: Record<string, unknown>,
+  def: AnyModuleDefinition,
+  config: RenderConfig,
+): void {
+  if (def.id !== 'base.locale-switcher') return
+  const nav = buildLocaleNav(config)
+  if (nav) safeProps._resolvedLocaleNav = nav
+}
+
+/**
  * Standard bottom-up render path: children first, then resolve props, attach
  * resolved assets, call the module's pure render(), collect deduped CSS,
  * inject author classes onto the root element.
@@ -160,6 +179,7 @@ function renderStandardNode(
   const safeProps = escapeProps(validatedProps, def.schema)
   attachResolvedMediaByKey(safeProps, def, validatedProps, config.mediaAssets)
   attachResolvedAutoSizes(safeProps, def, node, config)
+  attachResolvedLocaleNav(safeProps, def, config)
 
   const output = def.render(safeProps as never, renderedChildren)
 

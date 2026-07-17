@@ -13,6 +13,9 @@ export type { LocaleAlternate } from './hreflang'
 
 export { renderNode, resolveSpecialRenderer, getSpecialRendererModuleIds } from './renderNode'
 
+export { buildLocaleNav } from './localeNav'
+export type { ResolvedLocaleNav, ResolvedLocaleNavItem } from './localeNav'
+
 export { collectHoleSubtreeModuleIds } from './holeSubtreeModules'
 
 export type {

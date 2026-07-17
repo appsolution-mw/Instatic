@@ -194,6 +194,16 @@ Both are pure functions (no I/O). Rules, shared by both:
 
 Row-rendered pages (`renderPublishedDataRowTemplate`) get the same `<link rel="alternate">` treatment via `buildRowAlternates` — a published data row at `/en/posts/hello-world` emits hreflang alternates exactly like a page route does.
 
+### Visitor-facing language navigation — `base.locale-switcher`
+
+The `base.locale-switcher` module (`src/modules/base/locale-switcher/`) is the on-page language switcher a visitor clicks to read the current page in another language. It is the visitor-facing counterpart of the editor's canvas locale switcher — different surface, different concern.
+
+- **Publisher-injected data, pure render.** The module reads NOTHING from site settings itself. `renderNode.ts` pre-resolves the nav into `props._resolvedLocaleNav` (`{ current, items: [{ code, label, href, isCurrent }] }`) via `buildLocaleNav` (`src/core/publisher/localeNav.ts`) — the same injection pattern as `_resolvedMediaByKey` / `_resolvedAutoSizes` — and the module's pure `render()` turns it into markup.
+- **Relative hrefs, not absolute.** Unlike hreflang metadata (a cross-host SEO signal that needs a full `siteUrl` origin), the switcher is same-host visitor navigation, so each href is `locale.basePath + '/' + <slug>` — correct with or without a configured `siteUrl`. `index` collapses to the locale root; the per-locale slug comes from `localizedPageSlug`. A page hidden in a secondary locale (`fallback: 'hide'` + no `hasLocaleTranslation`) links that **locale's root** rather than a per-page URL the router would 404 on, mirroring the hide-rule in `buildPageAlternates`.
+- **Clean HTML, zero JS.** `render()` emits `<nav aria-label="Languages">` with one `<a href hreflang lang>` per locale. The current locale renders as a non-link `<span aria-current="true" lang>` (you are already on it). No `<select>` variant exists — a select needs inline JS to navigate on change, which violates the clean-HTML / no-runtime / CSP contract, so links are the only correct no-JS form. There are no authored props.
+- **Empty when there's nothing to switch.** `buildLocaleNav` returns `undefined` (and `render()` emits an empty string) when fewer than two locales are published, or when the nav wasn't injected (e.g. the editor canvas preview). The canvas editor component resolves the same data from the editor store so the author sees a faithful preview, and shows a placeholder strip in the single-locale case so the node stays selectable.
+- **Row/template pages** don't carry the rendered row's per-locale slug in the render context, so every locale links its **root** — accepted Phase-2 behavior. Covered by `src/__tests__/publisher/localeSwitcherRender.test.ts`.
+
 ### `sitemap.xml` — `server/publish/sitemap.ts`
 
 ```ts
@@ -303,6 +313,7 @@ Locale settings and the row override schema were deliberately shaped to not requ
   - `server/publish/publicRouter.ts` — locale-aware route resolution
   - `server/publish/publishSite.ts`, `server/publish/bakeDataRows.ts`, `server/publish/publishRow.ts` — per-locale bake
   - `src/core/publisher/hreflang.ts` — `buildPageAlternates`, `buildRowAlternates`
+  - `src/core/publisher/localeNav.ts`, `src/modules/base/locale-switcher/` — `base.locale-switcher` visitor-facing language nav
   - `server/publish/sitemap.ts` — `buildSitemapXml`
   - `server/handlers/cms/hole.ts`, `server/publish/holeRuntime.ts` — locale-aware Layer C
   - `src/admin/modals/Settings/sections/LanguagesSection.tsx` — Languages settings UI
@@ -311,5 +322,5 @@ Locale settings and the row override schema were deliberately shaped to not requ
   - `src/core/page-tree/__tests__/localize.test.ts`, `src/core/page-tree/__tests__/siteSettings.localization.test.ts`
   - `server/publish/__tests__/localeRouting.test.ts`, `server/publish/__tests__/sitemap.test.ts`
   - `src/__tests__/server/publicRouterLocale.test.ts`, `src/__tests__/server/publishStaticArtefact.test.ts`, `src/__tests__/server/publishRowLocaleArtefacts.test.ts`
-  - `src/core/publisher/__tests__/hreflang.test.ts`
+  - `src/core/publisher/__tests__/hreflang.test.ts`, `src/__tests__/publisher/localeSwitcherRender.test.ts`
   - `src/__tests__/server/holePlaceholder.test.ts`, `src/__tests__/server/holeRouteHandler.test.ts`
