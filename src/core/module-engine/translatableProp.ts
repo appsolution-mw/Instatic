@@ -16,6 +16,9 @@
  * Registry-free: takes the resolved `ModuleDefinition` directly so `@core` never
  * reaches into the module registry. The admin composes
  * `(nodeType, propKey) => isTranslatableProp(registry.get(nodeType), propKey)`.
+ * `registry.get` returns `undefined` for unregistered modules (e.g. a page
+ * carrying nodes from an uninstalled plugin), so `undefined` is accepted and
+ * yields `false` — an unknown module contributes no translatable props.
  */
 import type { ModuleDefinition } from './types'
 import type { PropertyControl, PropertySchema } from './propertySchema'
@@ -44,9 +47,10 @@ function findControl(schema: PropertySchema, propKey: string): PropertyControl |
 }
 
 export function isTranslatableProp(
-  definition: ModuleDefinition,
+  definition: ModuleDefinition | undefined,
   propKey: string,
 ): boolean {
+  if (!definition) return false
   if (definition.inlineTextEdit?.prop === propKey) return true
   const control = findControl(definition.schema, propKey)
   return control ? TRANSLATABLE_CONTROL_TYPES.has(control.type) : false

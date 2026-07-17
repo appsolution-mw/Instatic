@@ -45,6 +45,12 @@ describe('isTranslatableProp', () => {
     expect(isTranslatableProp(ButtonModule, 'nonexistent')).toBe(false)
   })
 
+  it('undefined definition (unregistered module) yields false, never throws', () => {
+    // Mirrors the admin composition `(t, k) => isTranslatableProp(registry.get(t), k)`
+    // where `registry.get` returns undefined for uninstalled plugin modules.
+    expect(isTranslatableProp(undefined, 'label')).toBe(false)
+  })
+
   it('inlineTextEdit prop is translatable even without a matching schema control', () => {
     const fauxModule = {
       ...ButtonModule,

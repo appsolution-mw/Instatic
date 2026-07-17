@@ -138,6 +138,49 @@ describe('translatableSourceHash', () => {
   })
 })
 
+describe('unknown-module nodes (uninstalled plugin)', () => {
+  // Real composition shape: the admin builds the predicate from the module
+  // registry, and `registry.get(nodeType)` returns undefined for a module
+  // that is not installed — the bridged predicate then yields false. We model
+  // that here: any nodeType outside TRANSLATABLE resolves to "no definition"
+  // and therefore contributes nothing.
+  const registryStyle = (nodeType: string, propKey: string): boolean => {
+    const known = TRANSLATABLE[nodeType]
+    if (!known) return false // registry.get(nodeType) === undefined
+    return known.has(propKey)
+  }
+
+  function pageWithUnknownNode(): Page {
+    const page = makePage()
+    page.nodes.mystery = node({
+      id: 'mystery',
+      moduleId: 'acme.uninstalled-widget',
+      props: { headline: 'Untranslated copy', count: 3 },
+    })
+    page.nodes.root.children = ['h1', 'btn', 'mystery']
+    return page
+  }
+
+  test('hash computation does not throw and ignores unknown-module props', () => {
+    const withUnknown = pageWithUnknownNode()
+    expect(() => translatableSourceHash(withUnknown, registryStyle)).not.toThrow()
+    const parsed = JSON.parse(canonicalTranslatableJson(withUnknown, registryStyle))
+    expect(parsed.nodes.mystery).toBeUndefined()
+    // Same hash as the page without the unknown node — its string props are
+    // treated as non-translatable, not as surface changes.
+    expect(translatableSourceHash(withUnknown, registryStyle)).toBe(
+      translatableSourceHash(makePage(), registryStyle),
+    )
+  })
+
+  test('status derivation does not throw with unknown-module nodes present', () => {
+    const page = pageWithUnknownNode()
+    const hash = translatableSourceHash(page, registryStyle)
+    page.localizations = { en: { tree: { h1: { text: 'Hola' } }, sourceHash: hash } }
+    expect(translationStatusFor(page, 'en', registryStyle)).toBe('current')
+  })
+})
+
 describe('translationStatusFor', () => {
   test('missing when the locale has no localization entry', () => {
     expect(translationStatusFor(makePage(), 'en', isTranslatable)).toBe('missing')
