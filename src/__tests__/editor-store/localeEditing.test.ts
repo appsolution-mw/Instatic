@@ -427,6 +427,86 @@ describe('updateLocaleSeo', () => {
   })
 })
 
+describe('applyLocaleOverridePatch', () => {
+  it('applies a translation patch into localizations[locale] as a single write', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    useEditorStore.getState().applyLocaleOverridePatch('page-1', 'de', {
+      tree: { 'text-1': { text: 'Hallo' } },
+      sourceHash: 'abc123',
+    })
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+    expect(page().localizations?.de?.sourceHash).toBe('abc123')
+  })
+
+  it('does not require a secondary locale to be active (locale-explicit action)', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    expect(useEditorStore.getState().activeLocale).toBeNull()
+    useEditorStore.getState().applyLocaleOverridePatch('page-1', 'de', { slug: 'zuhause', sourceHash: 'h1' })
+    expect(page().localizations?.de?.slug).toBe('zuhause')
+  })
+
+  it('merges via the shared mergeLocaleOverridePatch rule: an existing override for an untranslated key survives', () => {
+    loadDe()
+    // Seed an existing translation for btn-1 via the redirect path (mode='missing' scenario).
+    useEditorStore.getState().updateNodeProps('btn-1', { label: 'Klick' })
+
+    useEditorStore.getState().applyLocaleOverridePatch('page-1', 'de', {
+      tree: { 'text-1': { text: 'Hallo' } },
+      sourceHash: 'server-hash',
+    })
+
+    // btn-1's pre-existing translation survives untouched…
+    expect(page().localizations?.de?.tree?.['btn-1']?.label).toBe('Klick')
+    // …and text-1's newly patched translation is added alongside it.
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+  })
+
+  it('lands the patch sourceHash as-is, never re-stamping it', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    useEditorStore.getState().applyLocaleOverridePatch('page-1', 'de', {
+      tree: { 'text-1': { text: 'Hallo' } },
+      sourceHash: 'literal-hash-from-server',
+    })
+    // Not the live hash of the (untranslated) primary page — the patch's own stamp.
+    expect(page().localizations?.de?.sourceHash).toBe('literal-hash-from-server')
+    expect(page().localizations?.de?.sourceHash).not.toBe(translatableSourceHash(page(), isTranslatable))
+  })
+
+  it('is one historic mutation: a single undo restores the pre-patch state', () => {
+    loadDe()
+    useEditorStore.getState().updateNodeProps('btn-1', { label: 'Klick' })
+    expect(useEditorStore.getState().canUndo).toBe(true)
+
+    useEditorStore.getState().applyLocaleOverridePatch('page-1', 'de', {
+      tree: { 'text-1': { text: 'Hallo' } },
+      slug: 'zuhause',
+      sourceHash: 'new-hash',
+    })
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+    expect(page().localizations?.de?.slug).toBe('zuhause')
+
+    useEditorStore.getState().undo()
+
+    // The patch's additions are gone…
+    expect(page().localizations?.de?.tree?.['text-1']).toBeUndefined()
+    expect(page().localizations?.de?.slug).toBeUndefined()
+    // …but the prior (separate) translation step is untouched.
+    expect(page().localizations?.de?.tree?.['btn-1']?.label).toBe('Klick')
+
+    useEditorStore.getState().redo()
+    expect(page().localizations?.de?.tree?.['text-1']?.text).toBe('Hallo')
+    expect(page().localizations?.de?.slug).toBe('zuhause')
+  })
+
+  it('is a no-op when the page id does not resolve', () => {
+    useEditorStore.getState().loadSite(localizedSite())
+    const canUndoBefore = useEditorStore.getState().canUndo
+    useEditorStore.getState().applyLocaleOverridePatch('missing-page', 'de', { sourceHash: 'x' })
+    expect(useEditorStore.getState().canUndo).toBe(canUndoBefore)
+    expect(page().localizations).toBeUndefined()
+  })
+})
+
 // ---------------------------------------------------------------------------
 // Structural-gate bypasses (paste / componentize / whole-site import)
 // ---------------------------------------------------------------------------

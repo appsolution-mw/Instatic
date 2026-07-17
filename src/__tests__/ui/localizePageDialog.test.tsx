@@ -80,3 +80,56 @@ describe('LocalizePageDialog', () => {
     expect(saved).toEqual({ slug: 'our-company', seoTitle: 'Titel', seoDescription: 'Beschreibung' })
   })
 })
+
+describe('LocalizePageDialog — Translate action (P3-4)', () => {
+  it('hides the Translate button when no translateAction is given', () => {
+    render(
+      <LocalizePageDialog
+        page={page('a', 'about')}
+        pages={[page('a', 'about')]}
+        localeCode="de"
+        localeLabel="Deutsch"
+        onCancel={() => {}}
+        onSave={() => {}}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Translate/ })).toBeNull()
+  })
+
+  it('renders a status-aware label and calls onTranslate on click', () => {
+    let translateCalls = 0
+    render(
+      <LocalizePageDialog
+        page={page('a', 'about')}
+        pages={[page('a', 'about')]}
+        localeCode="de"
+        localeLabel="Deutsch"
+        onCancel={() => {}}
+        onSave={() => {}}
+        translateAction={{ label: 'Re-translate', mode: 'all' }}
+        onTranslate={() => { translateCalls += 1 }}
+      />,
+    )
+    const button = screen.getByRole('button', { name: 'Re-translate to Deutsch' })
+    fireEvent.click(button)
+    expect(translateCalls).toBe(1)
+  })
+
+  it('disables the Translate button while translating', () => {
+    render(
+      <LocalizePageDialog
+        page={page('a', 'about')}
+        pages={[page('a', 'about')]}
+        localeCode="de"
+        localeLabel="Deutsch"
+        onCancel={() => {}}
+        onSave={() => {}}
+        translateAction={{ label: 'Translate', mode: 'missing' }}
+        translating
+        onTranslate={() => {}}
+      />,
+    )
+    const button = screen.getByRole('button', { name: 'Translate to Deutsch' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+  })
+})

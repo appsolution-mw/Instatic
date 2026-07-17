@@ -31,6 +31,7 @@
 import { Type, type Static } from '@sinclair/typebox'
 import { DataRowSchema } from '@core/data/schemas'
 import { FontEntrySchema } from '@core/fonts'
+import { LocaleContentOverrideSchema } from '@core/page-tree'
 import {
   PublishedPageRuntimeAssetsSchema,
   RuntimePackageImportmapSchema,
@@ -373,3 +374,23 @@ export const CmsPluginScheduleRunOutcomeEnvelopeSchema = Type.Object(
   },
   { additionalProperties: true },
 )
+
+// ---------------------------------------------------------------------------
+// cmsTranslate.ts — mirrors server/handlers/cms/translate.ts's
+// TranslateResponseSchema exactly; keep the two in lockstep.
+// ---------------------------------------------------------------------------
+
+export const CmsTranslateResponseSchema = Type.Object({
+  /** True only when server-apply mode actually wrote a non-null patch. */
+  applied: Type.Boolean(),
+  /** The patch for return mode (the caller applies it); null when nothing was translated. */
+  patch: Type.Union([LocaleContentOverrideSchema, Type.Null()]),
+  stats: Type.Object({
+    translated: Type.Number(),
+    skippedExisting: Type.Number(),
+    dropped: Type.Number(),
+  }),
+  costUsd: Type.Number(),
+})
+
+export type CmsTranslateResponse = Static<typeof CmsTranslateResponseSchema>

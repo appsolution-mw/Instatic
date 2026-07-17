@@ -32,24 +32,32 @@ export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promis
  * Error envelope returned by every CMS / AI endpoint on failure. Validated
  * (loosely — `error` is optional and extra keys are allowed) so a non-JSON or
  * differently-shaped body falls through to the text/fallback branches in
- * {@link responseErrorMessage} instead of throwing.
+ * {@link responseErrorMessage} instead of throwing. `code` is the optional
+ * stable machine key some endpoints add alongside `error` (e.g.
+ * `ai_not_configured`) so a caller can distinguish failure reasons without
+ * matching on the human-readable message.
  */
 const ErrorEnvelopeSchema = Type.Object(
-  { error: Type.Optional(Type.Unknown()) },
+  { error: Type.Optional(Type.Unknown()), code: Type.Optional(Type.String()) },
   { additionalProperties: true },
 )
 
 /**
  * The single error type thrown for every failed HTTP call. Carries the HTTP
- * status so UI can branch on it (e.g. 403 → "no access", 404 → "not found").
+ * status so UI can branch on it (e.g. 403 → "no access", 404 → "not found"),
+ * plus the optional `code` from the `{ error, code }` envelope for endpoints
+ * that need a finer-grained, stable distinction than status alone (e.g.
+ * `ai_not_configured` vs. a generic 400 validation error).
  */
 export class ApiError extends Error {
   readonly status: number
+  readonly code?: string
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
 
@@ -62,26 +70,42 @@ export function isAbortError(err: unknown): boolean {
 }
 
 /**
- * Best-effort human-readable message for a failed `Response`. Prefers the
- * server `{ error }` envelope, then the raw response text, then `fallback`.
- * Uses `res.clone()` so the body can still be read again by the caller.
+ * Best-effort message + code for a failed `Response`. Prefers the server
+ * `{ error, code }` envelope, then the raw response text (no code), then
+ * `fallback`. Uses `res.clone()` so the body can still be read again by the
+ * caller. The shared internal used by {@link responseErrorMessage} and every
+ * {@link ApiError}-throwing site so the two never drift.
  */
-export async function responseErrorMessage(res: Response, fallback: string): Promise<string> {
+async function resolveErrorEnvelope(
+  res: Response,
+  fallback: string,
+): Promise<{ message: string; code?: string }> {
   try {
     const body = await parseJsonResponse(res.clone(), ErrorEnvelopeSchema)
-    if (typeof body.error === 'string' && body.error.trim()) return body.error
+    const code = typeof body.code === 'string' && body.code.trim() ? body.code : undefined
+    if (typeof body.error === 'string' && body.error.trim()) return { message: body.error, code }
+    if (code) return { message: fallback, code }
   } catch {
     // Not a JSON error envelope — fall through to text.
   }
 
   try {
     const text = await res.text()
-    if (text.trim()) return text.trim()
+    if (text.trim()) return { message: text.trim() }
   } catch {
     // Body unreadable — fall through to fallback.
   }
 
-  return fallback
+  return { message: fallback }
+}
+
+/**
+ * Best-effort human-readable message for a failed `Response`. Prefers the
+ * server `{ error }` envelope, then the raw response text, then `fallback`.
+ * Uses `res.clone()` so the body can still be read again by the caller.
+ */
+export async function responseErrorMessage(res: Response, fallback: string): Promise<string> {
+  return (await resolveErrorEnvelope(res, fallback)).message
 }
 
 /**
@@ -92,7 +116,8 @@ export async function responseErrorMessage(res: Response, fallback: string): Pro
  */
 export async function assertOk(res: Response, fallback: string): Promise<void> {
   if (!res.ok) {
-    throw new ApiError(await responseErrorMessage(res, fallback), res.status)
+    const { message, code } = await resolveErrorEnvelope(res, fallback)
+    throw new ApiError(message, res.status, code)
   }
 }
 
@@ -108,7 +133,8 @@ export async function readEnvelope<T extends TSchema>(
   fallback: string,
 ): Promise<Static<T>> {
   if (!res.ok) {
-    throw new ApiError(await responseErrorMessage(res, fallback), res.status)
+    const { message, code } = await resolveErrorEnvelope(res, fallback)
+    throw new ApiError(message, res.status, code)
   }
   return parseJsonResponse(res, schema)
 }
@@ -207,10 +233,8 @@ async function requestResponse(
   const res = await fetchImpl(buildUrl(path, query), init)
 
   if (!res.ok) {
-    throw new ApiError(
-      await responseErrorMessage(res, fallbackMessage ?? `Request failed: ${res.status}`),
-      res.status,
-    )
+    const { message, code } = await resolveErrorEnvelope(res, fallbackMessage ?? `Request failed: ${res.status}`)
+    throw new ApiError(message, res.status, code)
   }
   return res
 }

@@ -12,15 +12,30 @@
  * at least one entry, so `< 2` means "no translation to author". The component
  * self-guards on its data (like `CanvasContextSelector` returning null for zero
  * breakpoints), so callers only need the chrome-visibility gate.
+ *
+ * "Translate page" (P3-4): appended below the locale rows ONLY when the
+ * active locale is a secondary one AND there's an active page to translate.
+ * Placement decision — one action for the ACTIVE locale rather than a
+ * sub-action per row: `selectPageTranslationStatus` is already scoped to the
+ * active secondary locale (it returns `null` for any other locale), and a
+ * per-row translate affordance would need a second interactive element nested
+ * inside each `ContextMenuItem`'s underlying menuitem-role button — an a11y
+ * hazard `ContextMenuItem`'s API doesn't support. Translating a locale you are
+ * not currently viewing is one extra click (switch, then translate) rather
+ * than a cluttered per-row control.
  */
 import { useRef, useState, type SyntheticEvent } from 'react'
-import { useEditorStore } from '@site/store/store'
+import { selectPageTranslationStatus, useEditorStore } from '@site/store/store'
+import { resolveActivePageId } from '@site/store/slices/site/localeGate'
+import { translatePageActionFor, useTranslatePageAction } from '@site/hooks/useTranslatePageAction'
 import type { ResolvedLocale, SiteSettings } from '@core/page-tree'
 import { resolveSiteLocales } from '@core/page-tree'
-import { ContextMenu, ContextMenuItem } from '@ui/components/ContextMenu'
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from '@ui/components/ContextMenu'
 import { Button } from '@ui/components/Button'
 import { GlobeSolidIcon } from 'pixel-art-icons/icons/globe-solid'
 import { ChevronDownIcon } from 'pixel-art-icons/icons/chevron-down'
+import { LoaderIcon } from 'pixel-art-icons/icons/loader'
+import { SparklesSolidIcon } from 'pixel-art-icons/icons/sparkles-solid'
 import { cn } from '@ui/cn'
 import styles from './LocaleSwitcher.module.css'
 
@@ -39,6 +54,11 @@ export function LocaleSwitcher() {
   const settings = useEditorStore((s) => s.site?.settings ?? null)
   const activeLocale = useEditorStore((s) => s.activeLocale)
   const setActiveLocale = useEditorStore((s) => s.setActiveLocale)
+  const activePageId = useEditorStore(resolveActivePageId)
+  const translationStatus = useEditorStore((s) =>
+    activePageId !== null ? selectPageTranslationStatus(s, activePageId) : null,
+  )
+  const { busy: translating, translate } = useTranslatePageAction()
 
   const [menuOpen, setMenuOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -58,6 +78,12 @@ export function LocaleSwitcher() {
   const activeResolved =
     (activeLocale !== null ? locales.find((l) => l.code === activeLocale && !l.isDefault) : undefined) ??
     defaultLocale
+
+  // Translate action for the ACTIVE locale row only — see the module doc
+  // comment for why. `translationStatus` is already `null` unless the active
+  // locale is a secondary one AND there's an active page, so no extra check
+  // is needed here beyond resolving the label/mode.
+  const translateAction = translatePageActionFor(translationStatus)
 
   const closeMenu = () => setMenuOpen(false)
 
@@ -114,6 +140,26 @@ export function LocaleSwitcher() {
               </ContextMenuItem>
             )
           })}
+
+          {translateAction && activePageId !== null && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                disabled={translating}
+                onClick={() => {
+                  translate(activePageId, activeResolved.code, activeResolved.label, translateAction.mode)
+                  closeMenu()
+                }}
+              >
+                {translating
+                  ? <LoaderIcon size={12} aria-hidden="true" />
+                  : <SparklesSolidIcon size={12} aria-hidden="true" />}
+                <span className={styles.rowLabel}>
+                  {translateAction.label} to {activeResolved.label}
+                </span>
+              </ContextMenuItem>
+            </>
+          )}
         </ContextMenu>
       )}
     </div>

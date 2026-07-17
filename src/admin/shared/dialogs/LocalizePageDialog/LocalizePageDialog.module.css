@@ -21,3 +21,9 @@
   font-size: var(--text-xs);
   line-height: 1.3;
 }
+
+/* Pushes the Translate action to the start of the footer row, leaving
+   Cancel/Save grouped at the end (the footer itself is `justify-content: flex-end`). */
+.footerStart {
+  margin-inline-end: auto;
+}
