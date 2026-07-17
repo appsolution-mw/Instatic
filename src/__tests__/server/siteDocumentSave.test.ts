@@ -130,6 +130,7 @@ interface StoredRow {
   id: string
   slug: string
   cells_json: { title?: string } & Record<string, unknown>
+  localizations_json: Record<string, unknown> | null
   seq: number
   updated_at: string
   deleted_at: string | null
@@ -137,7 +138,7 @@ interface StoredRow {
 
 async function storedRows(harness: CapabilityTestHarness, tableId: string): Promise<Map<string, StoredRow>> {
   const { rows } = await harness.db<StoredRow>`
-    select id, slug, cells_json, seq, updated_at, deleted_at
+    select id, slug, cells_json, localizations_json, seq, updated_at, deleted_at
     from data_rows
     where table_id = ${tableId}
   `
@@ -713,6 +714,93 @@ describe('site-document save — replace mode', () => {
       expect(res.status).toBe(400)
       const body = await readJson<{ error: string }>(res)
       expect(body.error).toContain('replace mode')
+    } finally {
+      await ctx.harness.cleanup()
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Localizations — per-locale translation overrides ride the page save path
+// ---------------------------------------------------------------------------
+
+/** A page payload carrying per-locale translation overrides. */
+function pageWithLocalizations(
+  id: string,
+  slug: string,
+  localizations: Record<string, unknown>,
+): Record<string, unknown> {
+  return { ...pagePayload(id, slug), localizations }
+}
+
+describe('site-document save — localizations', () => {
+  it('persists a changed page\'s localizations, leaves them untouched on a save that omits the key, and clears them on {}', async () => {
+    const ctx = await setupHarness()
+    try {
+      // 1. Save a page carrying localizations → column is written.
+      await expectOk(await putDoc(ctx, {
+        changedPages: [pageWithLocalizations('page-a', 'about', {
+          de: { slug: 'ueber-uns', seo: { title: 'Über uns' } },
+        })],
+      }))
+      let rows = await storedRows(ctx.harness, 'pages')
+      expect(rows.get('page-a')!.localizations_json).toEqual({
+        de: { slug: 'ueber-uns', seo: { title: 'Über uns' } },
+      })
+
+      // 2. Save the same page WITHOUT the localizations key → untouched
+      //    (omit-means-untouched: most saves don't manage translations).
+      await expectOk(await putDoc(ctx, {
+        changedPages: [pagePayload('page-a', 'about', 'About v2')],
+      }))
+      rows = await storedRows(ctx.harness, 'pages')
+      expect(rows.get('page-a')!.cells_json.title).toBe('About v2')
+      expect(rows.get('page-a')!.localizations_json).toEqual({
+        de: { slug: 'ueber-uns', seo: { title: 'Über uns' } },
+      })
+
+      // 3. Save with a pruned `{}` (all overrides deleted in the editor) →
+      //    provided-means-overwrite clears the column.
+      await expectOk(await putDoc(ctx, {
+        changedPages: [pageWithLocalizations('page-a', 'about', {})],
+      }))
+      rows = await storedRows(ctx.harness, 'pages')
+      expect(rows.get('page-a')!.localizations_json).toEqual({})
+    } finally {
+      await ctx.harness.cleanup()
+    }
+  })
+
+  it('writes localizations on a freshly created page row', async () => {
+    const ctx = await setupHarness()
+    try {
+      await expectOk(await putDoc(ctx, {
+        changedPages: [pageWithLocalizations('page-new', 'team', {
+          fr: { slug: 'equipe' },
+        })],
+      }))
+      const rows = await storedRows(ctx.harness, 'pages')
+      expect(rows.get('page-new')!.localizations_json).toEqual({ fr: { slug: 'equipe' } })
+    } finally {
+      await ctx.harness.cleanup()
+    }
+  })
+
+  it('a localization-carrying save bumps and stamps the site-global seq like any other save', async () => {
+    const ctx = await setupHarness()
+    try {
+      const first = await expectOk(await putDoc(ctx, {
+        changedPages: [pagePayload('page-a', 'about')],
+      }))
+      const second = await expectOk(await putDoc(ctx, {
+        changedPages: [pageWithLocalizations('page-a', 'about', {
+          de: { slug: 'ueber-uns' },
+        })],
+      }))
+      expect(second).toBeGreaterThan(first)
+
+      const rows = await storedRows(ctx.harness, 'pages')
+      expect(rows.get('page-a')!.seq).toBe(second)
     } finally {
       await ctx.harness.cleanup()
     }

@@ -298,10 +298,15 @@ export async function handleSiteDocumentRoutes(req: Request, db: DbClient): Prom
       cells: savedLayoutToCells(layout),
       slug: layoutSlugFromName(layout.name),
     }))
+    // `localizations` follows the omit/overwrite contract of the write layer:
+    // the client ships full Page objects for changed pages, so a page whose
+    // overrides were cleared in the editor carries `{}` (overwrite → clear),
+    // one that never had translations omits the key (`undefined` → untouched).
     const pageWrites: DataRowWrite[] = pages.map((page) => ({
       id: page.id,
       cells: pageToCells(page),
       slug: page.slug,
+      localizations: page.localizations,
     }))
 
     let seq = 0
