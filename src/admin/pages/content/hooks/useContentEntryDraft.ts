@@ -106,14 +106,22 @@ export function useContentEntryDraft({
     setSaveMessage('idle')
   }, [])
 
+  // The SINGLE derivation of the title/slug values that get persisted — shared
+  // by the save payload, the primary-cells snapshot, and the source-hash stamp.
+  // A blank slug box derives from the title, exactly like `saveDraft` persists;
+  // stamping with the raw editor state instead would bake a hash no later
+  // recompute from the stored row could ever reproduce (instantly 'outdated').
+  const persistedTitle = (): string => title.trim() || 'Untitled'
+  const persistedSlug = (): string => slugFromTitle(slug || persistedTitle())
+
   // The full primary cell record — the shape saved to cells_json and the surface
   // the translation source hash is computed from.
   function buildPrimaryCells(): DataRowCells {
     return {
       ...(selectedEntry?.cells ?? {}),
       ...customCells,
-      title: title.trim() || 'Untitled',
-      slug: slugFromTitle(slug || title.trim() || 'Untitled'),
+      title: persistedTitle(),
+      slug: persistedSlug(),
       body,
       featuredMedia: featuredMediaId,
       seoTitle: seoTitle.trim(),
@@ -123,7 +131,7 @@ export function useContentEntryDraft({
 
   const isTranslatableField = rowFieldTranslatable(selectedCollection)
   function stampCtx() {
-    return { primaryCells: buildPrimaryCells(), primarySlug: slug, isTranslatableField }
+    return { primaryCells: buildPrimaryCells(), primarySlug: persistedSlug(), isTranslatableField }
   }
   const isTranslatableCustomField = (field: DataField): boolean => isTranslatableDataField(field)
 
@@ -222,19 +230,11 @@ export function useContentEntryDraft({
 
   const saveDraft = async (): Promise<DataRow | null> => {
     if (!selectedEntry) return null
-    const nextTitle = title.trim() || 'Untitled'
-    const nextSlug = slugFromTitle(slug || nextTitle)
     const row = await saveCmsDataRowDraft(selectedEntry.id, {
-      cells: {
-        ...selectedEntry.cells,
-        ...customCells,
-        title: nextTitle,
-        slug: nextSlug,
-        body,
-        featuredMedia: featuredMediaId,
-        seoTitle: seoTitle.trim(),
-        seoDescription: seoDescription.trim(),
-      },
+      // Same derivation the source-hash stamp uses (`buildPrimaryCells` /
+      // `persistedSlug`) — the stamped hash must be reproducible from the
+      // persisted row.
+      cells: buildPrimaryCells(),
       // Thread the translation overlay only when it changed — omit-means-untouched
       // keeps an ordinary primary save from rewriting the stored map.
       ...(localizationsDirty ? { localizations } : {}),

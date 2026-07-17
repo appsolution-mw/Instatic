@@ -11,7 +11,9 @@ import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { DataRow, DataTable } from '@core/data/schemas'
 import type { SiteSettings } from '@core/page-tree'
+import { translatableRowSourceHash } from '@core/page-tree'
 import { useContentEntryDraft } from '../useContentEntryDraft'
+import { rowFieldTranslatable } from '../rowLocaleDraft'
 
 const TWO_LOCALE_SETTINGS: SiteSettings = {
   shortcuts: {},
@@ -221,6 +223,42 @@ describe('useContentEntryDraft per-locale editing', () => {
     expect(patchBody?.localizations?.de?.sourceHash).toMatch(/^[0-9a-f]{16}$/)
     // Primary cells are unchanged by the translation.
     expect((patchBody?.cells as { title: string }).title).toBe('Hello')
+  })
+
+  it('stamps a hash reproducible from the PERSISTED row even with a blank slug box', async () => {
+    // The editor's slug box is blank — the persisted slug derives from the
+    // title (`slugFromTitle`). The stamp must use that derived slug, not the
+    // raw editor state, or a staleness recompute against the stored row would
+    // read 'outdated' immediately.
+    const entry = fakeRow({ title: 'Hello World', slug: '' })
+    let patchBody: {
+      cells: Record<string, unknown>
+      localizations?: Record<string, { sourceHash?: string }>
+    } | null = null
+    spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      patchBody = JSON.parse(String(init?.body))
+      return new Response(JSON.stringify({ row: { ...entry } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+
+    const { result } = renderDraft(entry, opts)
+    act(() => result.current.setActiveLocale('de'))
+    act(() => result.current.setTitle('Hallo Welt'))
+    await act(() => result.current.handleSaveDraft())
+    await waitFor(() => expect(result.current.saveMessage).toBe('saved'))
+
+    // Recompute from exactly what was persisted — cells + the derived slug.
+    const persisted = patchBody!
+    const persistedSlug = persisted.cells.slug as string
+    expect(persistedSlug).toBe('hello-world')
+    const recomputed = translatableRowSourceHash(
+      persisted.cells,
+      persistedSlug,
+      rowFieldTranslatable(opts.collection),
+    )
+    expect(persisted.localizations?.de?.sourceHash).toBe(recomputed)
   })
 
   it('an ordinary primary save omits localizations (untouched)', async () => {
