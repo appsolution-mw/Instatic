@@ -72,9 +72,11 @@ export {
   canonicalTranslatableJson,
   collectTranslatableSurface,
   translatableSourceHash,
+  translatableSurfaceHash,
   canonicalTranslatableRowJson,
   collectTranslatableRowSurface,
   translatableRowSourceHash,
+  translatableRowSurfaceHash,
   translationStatusFor,
   translationStatusForRow,
 } from './translationStatus'

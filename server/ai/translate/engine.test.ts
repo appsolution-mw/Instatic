@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test'
-import '@modules/base' // side-effect: populate the module registry so the page predicate resolves
 import type { Page, SiteSettings } from '@core/page-tree'
 import { createSqliteClient } from '../../db/sqlite'
 import { sqliteMigrations } from '../../db/migrations-sqlite'
@@ -111,6 +110,42 @@ beforeEach(async () => {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+describe('engine self-registers the base modules', () => {
+  it("engine.ts carries the side-effect import '@modules/base'", async () => {
+    // A runtime "registry is empty without the import" test is impractical:
+    // bun test runs the whole suite in one process and the registry is a global
+    // singleton other suites populate, so absence can't be observed reliably.
+    // Instead pin the source itself (architecture-test pattern): without this
+    // import, `registry.get(nodeType)` is undefined for every node, the page
+    // predicate yields false, all body copy is silently skipped, AND a wrong
+    // empty-surface sourceHash gets stamped. See pageDiff.ts for the precedent.
+    const source = await Bun.file(new URL('./engine.ts', import.meta.url)).text()
+    expect(source).toContain(`import '@modules/base'`)
+  })
+
+  it('the page predicate resolves base.text props through the registry', async () => {
+    // Behavioral counterpart: importing ONLY the engine must be enough for a
+    // page with base.text copy to produce a non-empty inventory (one provider
+    // call carrying the node item), proving registration is not left to callers.
+    await setDefault(db, 'site')
+    stubFetch(() =>
+      sseResponse(
+        anthropicToolStream('submit_translations', { items: [{ id: 'node:h1:text', text: 'Hallo' }] }),
+      ),
+    )
+    const result = await translatePage(db, {
+      page: makePage(),
+      siteSettings,
+      targetLocale: 'de',
+      mode: 'all',
+      actorUserId: 'u1',
+    })
+    expect(calls.length).toBe(1)
+    expect(JSON.stringify(calls[0]!.body)).toContain('node:h1:text')
+    expect(result.patch?.tree).toEqual({ h1: { text: 'Hallo' } })
+  })
+})
 
 describe('translatePage — happy path', () => {
   it('drives one model call and maps the response into a mergeable patch', async () => {

@@ -5,9 +5,11 @@ import {
   canonicalTranslatableJson,
   collectTranslatableSurface,
   translatableSourceHash,
+  translatableSurfaceHash,
   canonicalTranslatableRowJson,
   collectTranslatableRowSurface,
   translatableRowSourceHash,
+  translatableRowSurfaceHash,
   translationStatusFor,
   translationStatusForRow,
 } from '../translationStatus'
@@ -109,6 +111,13 @@ describe('collectTranslatableSurface', () => {
     const parsedCanonical = JSON.parse(canonicalTranslatableJson(page, isTranslatable))
     expect(parsedCanonical).toEqual({ nodes: surface.nodes, slug: surface.slug, title: surface.title })
   })
+
+  test('translatableSurfaceHash of the collected surface equals translatableSourceHash', () => {
+    const page = makePage()
+    expect(translatableSurfaceHash(collectTranslatableSurface(page, isTranslatable))).toBe(
+      translatableSourceHash(page, isTranslatable),
+    )
+  })
 })
 
 describe('collectTranslatableRowSurface', () => {
@@ -126,6 +135,12 @@ describe('collectTranslatableRowSurface', () => {
     const surface = collectTranslatableRowSurface(cells, 'hello', isField)
     const parsedCanonical = JSON.parse(canonicalTranslatableRowJson(cells, 'hello', isField))
     expect(parsedCanonical).toEqual({ cells: surface.cells, slug: surface.slug })
+  })
+
+  test('translatableRowSurfaceHash of the collected surface equals translatableRowSourceHash', () => {
+    expect(translatableRowSurfaceHash(collectTranslatableRowSurface(cells, 'hello', isField))).toBe(
+      translatableRowSourceHash(cells, 'hello', isField),
+    )
   })
 })
 

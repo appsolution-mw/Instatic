@@ -27,12 +27,17 @@ import type { Page, RowLocalizations, SiteSettings, ResolvedLocale } from '@core
 import {
   collectTranslatableSurface,
   collectTranslatableRowSurface,
-  translatableSourceHash,
-  translatableRowSourceHash,
+  translatableSurfaceHash,
+  translatableRowSurfaceHash,
   normalizePageSlug,
   resolveSiteLocales,
 } from '@core/page-tree'
 import { registry, isTranslatableProp } from '@core/module-engine'
+// Side-effect: register the base modules so `registry.get(nodeType)` resolves.
+// Without this the page predicate returns false for every prop and the whole
+// body copy would be silently skipped (and a wrong empty-surface hash stamped).
+// Mirrors `server/handlers/cms/pageDiff.ts` and `server/publish/publicRenderer.ts`.
+import '@modules/base'
 import { isTranslatableDataField } from '@core/data/fields'
 import { POST_TYPE_FIELD_SLUG, type DataField } from '@core/data/schemas'
 import { slugFromTitle } from '@core/utils/slug'
@@ -151,7 +156,8 @@ export async function translatePage(
     output.items,
     inventory.targets,
     normalizePageSlug,
-    translatableSourceHash(page, pagePropPredicate),
+    // Hash the surface we already collected — single enumeration, no re-walk.
+    translatableSurfaceHash(surface),
   )
 
   return {
@@ -205,7 +211,8 @@ export async function translateRow(
     output.items,
     inventory.targets,
     slugFromTitle,
-    translatableRowSourceHash(cells, slug, predicate),
+    // Hash the surface we already collected — single enumeration, no re-walk.
+    translatableRowSurfaceHash(surface),
   )
 
   return {
