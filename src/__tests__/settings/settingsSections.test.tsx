@@ -249,3 +249,172 @@ describe('LanguagesSection — bulk translate control', () => {
     expect(postedBody).toEqual({ locale: 'de', mode: 'missing' })
   })
 })
+
+// ---------------------------------------------------------------------------
+// LanguagesSection — domain validation (P4-6)
+// ---------------------------------------------------------------------------
+
+describe('LanguagesSection — domain validation', () => {
+  const originalFetch = globalThis.fetch
+
+  /** Every GET .../translate/runs?locale= resolves with no prior run; every other route 404s. */
+  function stubBulkTranslateFetch() {
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/translate/runs') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify({ latest: null, recent: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ error: 'unexpected route in test' }), { status: 404 })
+    }) as typeof fetch
+  }
+
+  function seedSite(over: { siteUrl?: string; locales: Array<Record<string, unknown>> }) {
+    const site = makeSite()
+    site.settings = {
+      ...site.settings,
+      ...(over.siteUrl ? { siteUrl: over.siteUrl } : {}),
+      localization: {
+        defaultLocale: 'en',
+        locales: over.locales as never,
+      },
+    }
+    useEditorStore.setState({
+      site,
+      activePageId: site.pages[0].id,
+    } as Parameters<typeof useEditorStore.setState>[0])
+    return site
+  }
+
+  function currentLocales() {
+    return useEditorStore.getState().site!.settings.localization!.locales
+  }
+
+  function domainInput(code: string): HTMLInputElement {
+    const el = document.getElementById(`lang-domain-${code}`)
+    if (!el) throw new Error(`no domain input for locale "${code}"`)
+    return el as HTMLInputElement
+  }
+
+  beforeEach(stubBulkTranslateFetch)
+  afterEach(() => {
+    cleanup()
+    globalThis.fetch = originalFetch
+  })
+
+  it('valid hostname commits lowercased', async () => {
+    seedSite({
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', published: true, fallback: 'primary' },
+      ],
+    })
+    render(<LanguagesSection />)
+
+    const input = domainInput('fr')
+    fireEvent.change(input, { target: { value: 'Example.COM' } })
+    fireEvent.blur(input)
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(currentLocales().find((l) => l.code === 'fr')?.domain).toBe('example.com')
+  })
+
+  it('a value carrying a scheme is rejected with a bare-hostname hint and not persisted', async () => {
+    seedSite({
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', published: true, fallback: 'primary' },
+      ],
+    })
+    render(<LanguagesSection />)
+
+    const input = domainInput('fr')
+    fireEvent.change(input, { target: { value: 'http://example.com' } })
+    fireEvent.blur(input)
+
+    expect(screen.getByRole('alert').textContent).toMatch(/bare hostname/i)
+    expect(currentLocales().find((l) => l.code === 'fr')?.domain).toBeUndefined()
+  })
+
+  it('a port is rejected as an invalid hostname and not persisted', async () => {
+    seedSite({
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', published: true, fallback: 'primary' },
+      ],
+    })
+    render(<LanguagesSection />)
+
+    const input = domainInput('fr')
+    fireEvent.change(input, { target: { value: 'example.com:8080' } })
+    fireEvent.blur(input)
+
+    expect(screen.getByRole('alert').textContent).toMatch(/valid hostname/i)
+    expect(currentLocales().find((l) => l.code === 'fr')?.domain).toBeUndefined()
+  })
+
+  it('a path/slash is rejected as an invalid hostname and not persisted', async () => {
+    seedSite({
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', published: true, fallback: 'primary' },
+      ],
+    })
+    render(<LanguagesSection />)
+
+    const input = domainInput('fr')
+    fireEvent.change(input, { target: { value: 'example.com/fr' } })
+    fireEvent.blur(input)
+
+    expect(screen.getByRole('alert').textContent).toMatch(/valid hostname/i)
+    expect(currentLocales().find((l) => l.code === 'fr')?.domain).toBeUndefined()
+  })
+
+  it('a domain already used by another locale is rejected and not persisted', async () => {
+    seedSite({
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', published: true, fallback: 'primary', domain: 'exemple.fr' },
+        { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+      ],
+    })
+    render(<LanguagesSection />)
+
+    const input = domainInput('de')
+    fireEvent.change(input, { target: { value: 'exemple.fr' } })
+    fireEvent.blur(input)
+
+    expect(screen.getByRole('alert').textContent).toMatch(/already used by another locale/i)
+    expect(currentLocales().find((l) => l.code === 'de')?.domain).toBeUndefined()
+  })
+
+  it('a domain equal to the siteUrl host is rejected (the default locale already lives there)', async () => {
+    seedSite({
+      siteUrl: 'https://mainsite.com',
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', published: true, fallback: 'primary' },
+      ],
+    })
+    render(<LanguagesSection />)
+
+    const input = domainInput('fr')
+    fireEvent.change(input, { target: { value: 'mainsite.com' } })
+    fireEvent.blur(input)
+
+    expect(screen.getByRole('alert').textContent).toMatch(/main site's domain/i)
+    expect(currentLocales().find((l) => l.code === 'fr')?.domain).toBeUndefined()
+  })
+
+  it('the default locale row disables the domain input', async () => {
+    seedSite({
+      locales: [
+        { code: 'en', label: 'English', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', published: true, fallback: 'primary' },
+      ],
+    })
+    render(<LanguagesSection />)
+
+    expect(domainInput('en').disabled).toBe(true)
+    expect(domainInput('fr').disabled).toBe(false)
+  })
+})
