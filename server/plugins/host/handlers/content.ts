@@ -45,7 +45,7 @@ import {
 } from '../../../repositories/data'
 import { publishDataRow } from '../../../publish/publishRow'
 import { republishAllPages } from '../../../publish/republish'
-import { bumpPublishVersionSerialized } from '../../../publish/publishState'
+import { bumpPublishVersionSerialized } from '../../../publish/publishedSnapshotCache'
 import { applyContentEntryCellsFilter } from '../../../publish/contentEvents'
 import type { DbClient } from '../../../db/client'
 import { assertContentTableAccess } from '../registry'
@@ -310,7 +310,7 @@ export async function handleContentEntriesDelete(
   const deleted = await softDeleteDataRow(db, entryId)
   if (deleted) {
     // A published row's route is retracted — invalidate the render cache.
-    if (deleted.status === 'published') await bumpPublishVersionSerialized()
+    if (deleted.status === 'published') await bumpPublishVersionSerialized(db)
     await emitEntryDeleted(tableSlug, entryId, { kind: 'plugin', pluginId: msg.pluginId })
   }
   replyApiOk(msg.pluginId, msg.correlationId, undefined)
@@ -460,7 +460,7 @@ export async function handleContentEntriesDeleteMany(
   }
   const result = await softDeleteDataRowMany(db, ids, null)
   // Published rows' routes were retracted — one cache invalidation per batch.
-  if (result.publishedDeleted > 0) await bumpPublishVersionSerialized()
+  if (result.publishedDeleted > 0) await bumpPublishVersionSerialized(db)
   const actor: PluginActor = { kind: 'plugin', pluginId: msg.pluginId }
   for (const id of ids) {
     await emitEntryDeleted(tableSlug, id, actor)

@@ -40,7 +40,7 @@ import { findUserById } from '../../../repositories/users'
 import { slugForTable } from '@core/data/cells'
 import { lockedBuiltInCellKey } from '@core/data/systemTableGuard'
 import { badRequest, jsonResponse, readValidatedBody } from '../../../http'
-import { bumpPublishVersionSerialized } from '../../../publish/publishState'
+import { bumpPublishVersionSerialized } from '../../../publish/publishedSnapshotCache'
 import type { CmsHandlerOptions } from '../shared'
 import { CMS_API_PREFIX, requestAuditContext } from '../shared'
 import { runRouteTable, type Route, type RouteParams } from '../routeTable'
@@ -239,7 +239,7 @@ async function handleRowItemDelete(
   }
   // Layer B mirror of the artefact prune: a published row's route is
   // retracted, so the render cache must stop serving it.
-  if (row.status === 'published') await bumpPublishVersionSerialized()
+  if (row.status === 'published') await bumpPublishVersionSerialized(db)
   await emitContentEntryDeleted(db, rowId, { kind: 'user', userId: user.id })
   await recordRowAuditEvent(db, user, req, 'data.row.delete', row)
   return jsonResponse({ row })

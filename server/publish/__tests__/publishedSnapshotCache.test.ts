@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import type { DbClient, DbResult } from '../../db'
 import type { PublishedPageSnapshot } from '../../repositories/publish'
 import {
+  bumpPublishVersionSerialized,
   peekLatestSnapshotForVersion,
   warmLatestSnapshotMemo,
 } from '../publishedSnapshotCache'
@@ -93,6 +94,31 @@ describe('warmLatestSnapshotMemo', () => {
       throw new Error('db down')
     }) as unknown as DbClient
     await warmLatestSnapshotMemo(explodingDb)
+    expect(peekLatestSnapshotForVersion(getPublishVersion())).toBeUndefined()
+  })
+})
+
+describe('bumpPublishVersionSerialized', () => {
+  it('bumps the version and re-warms the memo for the NEW version', async () => {
+    // The retraction path (unpublish / soft-delete / table move): the bump
+    // resets the memo's effective entry; without the follow-up warm, a
+    // fully-static site would serve domain hosts the default locale's
+    // artefacts until the next live render, publish, or restart.
+    const db = makeSnapshotDb(makeSnapshot())
+    const before = getPublishVersion()
+    await bumpPublishVersionSerialized(db)
+    expect(getPublishVersion()).toBe(before + 1)
+    expect(peekLatestSnapshotForVersion(getPublishVersion())).toBeDefined()
+  })
+
+  it('never throws when the re-warm cannot load (warm is tolerant)', async () => {
+    const explodingDb = (async () => {
+      throw new Error('db down')
+    }) as unknown as DbClient
+    const before = getPublishVersion()
+    await bumpPublishVersionSerialized(explodingDb)
+    // The bump itself still landed; only the warm was skipped.
+    expect(getPublishVersion()).toBe(before + 1)
     expect(peekLatestSnapshotForVersion(getPublishVersion())).toBeUndefined()
   })
 })

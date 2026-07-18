@@ -1,9 +1,13 @@
 /**
  * Architecture gate: every publish/unpublish entry point bumps the publish
  * version — either the bare `bumpPublishVersion()` (publishes, which already
- * hold the publish lock) or `bumpPublishVersionSerialized()` (retractions
- * outside a publish: unpublish, soft-delete, table move) — and imports it
- * from the publish-state module.
+ * hold the publish lock and re-warm the snapshot memo themselves) or
+ * `bumpPublishVersionSerialized(db)` (retractions outside a publish:
+ * unpublish, soft-delete, table move — the `db` threads through so the
+ * serialized bump can re-warm the snapshot memo, closing the wrong-language
+ * window on fully-static sites) — and imports it from its sanctioned module:
+ * `publishState` for the bare bump, `publishedSnapshotCache` for the
+ * serialized bump-and-rewarm.
  *
  * Covered files:
  *   - server/publish/publishSite.ts             (publishDraftSite)
@@ -25,13 +29,13 @@ function read(relative: string): string {
 }
 
 /**
- * The relative import path from `file` to the publish-state module.
- * Asserted so that moving the publish-state module would break this gate.
+ * The relative import path from `file` to the module its bump comes from.
+ * Asserted so that moving either module would break this gate.
  */
 const EXPECTED_IMPORT_PATHS: Record<string, string> = {
   'server/publish/publishSite.ts': "'./publishState'",
   'server/publish/publishRow.ts': "'./publishState'",
-  'server/repositories/data/rows/mutations.ts': "'../../../publish/publishState'",
+  'server/repositories/data/rows/mutations.ts': "'../../../publish/publishedSnapshotCache'",
 }
 
 const FILES_UNDER_TEST = Object.keys(EXPECTED_IMPORT_PATHS)
@@ -42,14 +46,15 @@ describe('publish-bumps-cache-version', () => {
       const src = read(file)
       const bumps =
         src.includes('bumpPublishVersion()') ||
-        src.includes('bumpPublishVersionSerialized()')
+        src.includes('bumpPublishVersionSerialized(db)')
       expect(bumps).toBe(true)
     })
 
-    it(`${file} imports bumpPublishVersion from the publish-state module`, () => {
+    it(`${file} imports bumpPublishVersion from its sanctioned module`, () => {
       const src = read(file)
       const expectedPath = EXPECTED_IMPORT_PATHS[file]
-      // The import must name publishState as the source and include bumpPublishVersion.
+      // The import must name the sanctioned module as the source and include
+      // bumpPublishVersion (the Serialized variant matches by prefix).
       const hasImport =
         src.includes(`from ${expectedPath}`) &&
         src.includes('bumpPublishVersion')

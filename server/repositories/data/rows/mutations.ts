@@ -19,7 +19,7 @@
 import { nanoid } from 'nanoid'
 import type { DbClient } from '../../../db/client'
 import type { DataRow, DataRowStatus, DeletedRowSummary } from '@core/data/schemas'
-import { bumpPublishVersionSerialized } from '../../../publish/publishState'
+import { bumpPublishVersionSerialized } from '../../../publish/publishedSnapshotCache'
 import { type InsertDataRowInput, type UpdateDataRowDraftInput } from './mapper'
 import { isoDateOrNull } from '@core/utils/isoDate'
 import { getDataRow } from './read'
@@ -276,7 +276,7 @@ export async function updateDataRowTable(
   // Moving a published row changes its public route (the route base comes
   // from the table) — invalidate the render cache so the old URL stops
   // being served.
-  if (row.status === 'published') await bumpPublishVersionSerialized()
+  if (row.status === 'published') await bumpPublishVersionSerialized(db)
   return { ok: true, row: updated }
 }
 
@@ -306,7 +306,7 @@ export async function updateDataRowStatus(
   `
   if (!rows[0]) return null
   // Invalidate the render cache — the route's published state changed.
-  await bumpPublishVersionSerialized()
+  await bumpPublishVersionSerialized(db)
   return getDataRow(db, rows[0].id)
 }
 

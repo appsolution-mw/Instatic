@@ -65,7 +65,7 @@ import { VisualComponentSchema, vcSlugFromName, type VisualComponent } from '@co
 import { SavedLayoutSchema, layoutSlugFromName, type SavedLayout } from '@core/layouts'
 import type { Page } from '@core/page-tree'
 import { badRequest, jsonResponse, methodNotAllowed, readValidatedBody } from '../../http'
-import { bumpPublishVersionSerialized } from '../../publish/publishState'
+import { bumpPublishVersionSerialized } from '../../publish/publishedSnapshotCache'
 import { Type, type Static } from '@core/utils/typeboxHelpers'
 import { CMS_API_PREFIX } from './shared'
 import { ForbiddenSiteChangeError, validateSiteWriteDiff } from './siteDiff'
@@ -348,7 +348,7 @@ export async function handleSiteDocumentRoutes(req: Request, db: DbClient): Prom
     // serializes against the publish lock, which itself waits on the
     // transaction chain). The multi-admin live-sync plan emits its site
     // events from this point too.
-    if (deletedPublishedPage) await bumpPublishVersionSerialized()
+    if (deletedPublishedPage) await bumpPublishVersionSerialized(db)
 
     return jsonResponse({ ok: true, seq })
   } catch (err) {
