@@ -37,18 +37,26 @@
  *   • Empty pending set ⇒ run `completed` (done = total).
  *   • `AiNotConfiguredError` on any item ⇒ FAST-FAIL the whole run immediately
  *     (no point grinding every item through a provider that is not configured).
- *   • Any other per-item error ⇒ record the first error, continue. The failing
- *     item stays pending and is retried on later ticks, so a transient failure
- *     self-heals while other items make progress. A run that later COMPLETES
- *     clears the recorded error — a self-healed transient must not surface as
- *     a completed-with-error result.
- *   • A tick where NO item succeeded AND an error was recorded ⇒ the run is
- *     stuck (only deterministically-failing items remain), so it is failed with
- *     `failed` = the freshly enumerated remainder. This bounds a failing run to
- *     a single stalled tick and satisfies "every item fails ⇒ fail fast". The
- *     stall check is the per-tick SUCCESS COUNT, not a remaining-count
- *     comparison — an editor adding content mid-tick grows the pending set and
- *     would otherwise turn a fully-successful tick into a bogus failure.
+ *   • Any other per-item error (a throw, or a patch-less result for an item the
+ *     inventory said had work) ⇒ record the first error and add the item to a
+ *     per-run in-memory SKIP SET. Each tick's batch is drawn only from
+ *     NON-skipped pending items, so a deterministically-failing item can never
+ *     starve the items behind it — every pending item is attempted exactly once
+ *     per run. A run that later COMPLETES clears the recorded error (a
+ *     self-healed run must not surface a completed-with-error result).
+ *   • The run FAILS only once every remaining pending item is in the skip set
+ *     (all attempted, none translatable) AND an error was recorded, with
+ *     `failed` = the freshly enumerated remainder. This is the poison-batch fix:
+ *     the old stall check compared the per-tick success count and failed the
+ *     whole run the instant the FIRST batch (the stable enumeration head) all
+ *     failed — so items 5+ were never attempted, deterministically on every
+ *     restart. Draw-from-non-skipped guarantees forward progress past poison
+ *     while still bounding a fully-failing run to attempting each item once. An
+ *     editor adding content mid-run simply enlarges the un-attempted set, so a
+ *     successful tick is never turned into a bogus failure.
+ *   • The skip set lives only in memory, keyed by run id, pruned when a run is
+ *     no longer running. On leader handoff / restart it is empty, so the new
+ *     leader re-attempts every still-pending item once before giving up.
  *   • Cancellation is honored between items: each item re-reads the run's status
  *     and bails the moment it is no longer `running`.
  *
@@ -219,6 +227,38 @@ let tickTimer: ReturnType<typeof setInterval> | null = null
 let ticking = false
 
 /**
+ * Per-run in-memory skip set — item keys that ERRORED this run (a throw or a
+ * patch-less result). Batches draw only from non-skipped pending items so a
+ * poison head item can't starve the rest (see module doc → failure policy).
+ *
+ * Only the leader ticks, single-threaded behind the `ticking` reentrancy guard,
+ * so this module-level map needs no locking. Entries are pruned when a run is no
+ * longer running and deleted on any finalize; nothing is persisted.
+ */
+const runSkipSets = new Map<string, Set<string>>()
+
+function skipSetFor(runId: string): Set<string> {
+  let set = runSkipSets.get(runId)
+  if (!set) {
+    set = new Set<string>()
+    runSkipSets.set(runId, set)
+  }
+  return set
+}
+
+/** Stable, kind-qualified key for an item's skip-set membership. */
+function itemKey(item: PendingTranslationItem): string {
+  return `${item.kind}:${item.row.id}`
+}
+
+/** Drop skip sets for runs no longer running (finished / cancelled / vanished). */
+function pruneSkipSets(runningIds: ReadonlySet<string>): void {
+  for (const runId of runSkipSets.keys()) {
+    if (!runningIds.has(runId)) runSkipSets.delete(runId)
+  }
+}
+
+/**
  * Start the bulk-translation tick. Idempotent — calling it twice on the same
  * process is a no-op. Wired from `server/plugins/runtime.ts` next to the
  * publish scheduler.
@@ -247,6 +287,7 @@ export async function tickBulkTranslation(db: DbClient): Promise<void> {
   try {
     await withSchedulerLeaderLock(db, ADVISORY_LOCK_KEY, '[bulk-translate]', async () => {
       const runs = await listRunningRuns(db)
+      pruneSkipSets(new Set(runs.map((r) => r.id)))
       for (const run of runs) {
         await processRun(db, run)
       }
@@ -262,9 +303,11 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
   if (!shell) {
     // No site document — nothing to translate. Fail the run rather than spin.
     await finalizeRun(db, run.id, { status: 'failed', done: run.done, failed: run.total, error: 'Site is not configured' })
+    runSkipSets.delete(run.id)
     return
   }
   const siteSettings = shell.settings
+  const skipSet = skipSetFor(run.id)
 
   const pendingBefore = await listPendingTranslationItems(db, run.locale, run.mode)
   const remainingBefore = pendingBefore.length
@@ -272,12 +315,30 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
 
   if (remainingBefore === 0) {
     await finalizeRun(db, run.id, { status: 'completed', done: run.total, failed: 0, error: null })
+    runSkipSets.delete(run.id)
+    return
+  }
+
+  // The batch draws only from items NOT yet attempted (skipped) this run.
+  const attemptable = pendingBefore.filter((item) => !skipSet.has(itemKey(item)))
+
+  if (attemptable.length === 0) {
+    // Every remaining pending item has already been attempted and failed this
+    // run — the run is stuck on its poison remainder. Fail with the freshly
+    // enumerated remainder (never a derived count) and the recorded first error.
+    await finalizeRun(db, run.id, {
+      status: 'failed',
+      done: doneBefore,
+      failed: remainingBefore,
+      error: run.error ?? 'Translation failed',
+    })
+    runSkipSets.delete(run.id)
     return
   }
 
   let firstError: string | null = run.error
   let succeeded = 0
-  const batch = pendingBefore.slice(0, TICK_BATCH_LIMIT)
+  const batch = attemptable.slice(0, TICK_BATCH_LIMIT)
 
   for (const item of batch) {
     // Honor cancellation between items — re-read the authoritative status.
@@ -303,12 +364,12 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
           actorUserId: run.createdByUserId ?? item.row.updatedByUserId ?? '',
         })
         succeeded += 1
-      }
-      // A patch-less result means the model returned nothing usable for an item
-      // the inventory said had work — treat it as a failure so a stalled tick is
-      // caught below rather than silently re-queued forever.
-      else {
+      } else {
+        // A patch-less result means the model returned nothing usable for an item
+        // the inventory said had work — a deterministic failure. Record it and
+        // SKIP the item so the batch advances past it on later ticks.
         firstError ??= `No translation produced for ${item.kind} "${item.row.id}"`
+        skipSet.add(itemKey(item))
       }
     } catch (err) {
       if (err instanceof AiNotConfiguredError) {
@@ -320,9 +381,11 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
           failed: remaining,
           error: err.message,
         })
+        runSkipSets.delete(run.id)
         return
       }
       firstError ??= getErrorMessage(err, 'Translation failed')
+      skipSet.add(itemKey(item))
       console.error(`[bulk-translate] item ${item.kind}:${item.row.id} failed:`, err)
     }
   }
@@ -333,7 +396,8 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
   // undercount (or go negative) even though every batch item succeeded. The
   // remaining-derived term still participates so external writers flipping
   // items to 'current' also advance the counter; `total` stays the cap.
-  const remainingAfter = (await listPendingTranslationItems(db, run.locale, run.mode)).length
+  const pendingAfter = await listPendingTranslationItems(db, run.locale, run.mode)
+  const remainingAfter = pendingAfter.length
   const doneAfter = Math.min(run.total, Math.max(doneBefore + succeeded, run.total - remainingAfter))
 
   if (remainingAfter === 0) {
@@ -341,31 +405,28 @@ async function processRun(db: DbClient, run: TranslationRun): Promise<void> {
     // failure self-healed on a later tick. A completed run must not carry that
     // stale first-error, so it is cleared here.
     await finalizeRun(db, run.id, { status: 'completed', done: run.total, failed: 0, error: null })
+    runSkipSets.delete(run.id)
     return
   }
 
-  if (succeeded === 0 && firstError !== null) {
-    // Every attempted item in this tick failed — the run cannot advance, so
-    // fail it now instead of grinding the same errors forever. `failed` is the
-    // freshly ENUMERATED remainder (never a derived count), so it can never
-    // exceed what is actually still untranslated.
+  // Are there still pending items this run has NOT yet attempted?
+  const stillAttemptable = pendingAfter.filter((item) => !skipSet.has(itemKey(item)))
+  if (stillAttemptable.length === 0 && firstError !== null) {
+    // No un-attempted pending items remain and an error was recorded — the run
+    // is stuck on poison items. Fail now with the enumerated remainder rather
+    // than grinding the same errors forever.
     await finalizeRun(db, run.id, {
       status: 'failed',
       done: doneAfter,
       failed: remainingAfter,
       error: firstError,
     })
+    runSkipSets.delete(run.id)
     return
   }
 
-  // Progress made — or a zero-success tick with NO recorded error, which only
-  // happens when the pending set changed under us (external edits mid-tick):
-  // that is growth, not a stall, so the run stays running. Deliberate
-  // trade-off: if a future engine bug ever "succeeded" (patch applied, no
-  // error) without flipping the item's status to 'current', this branch would
-  // re-attempt it forever. `firstError` is what distinguishes the two — a
-  // genuinely failing batch always records an error (throw or null patch),
-  // while externally-grown work records none — so only error-free stalls are
-  // treated as external growth.
+  // Progress made, or un-attempted pending items still remain — keep running.
+  // (`succeeded === 0` with un-attempted items left is normal: it just means
+  // this tick's batch was all poison and the next tick will try fresh items.)
   await updateRunProgress(db, run.id, { done: doneAfter, failed: 0, error: firstError })
 }
