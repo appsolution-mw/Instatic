@@ -202,6 +202,7 @@ Every untyped boundary uses TypeBox. Inside the boundary, code trusts the parsed
 ### Server error envelope
 
 - Server endpoints return `{ error: string }` on failure (validated by `ErrorEnvelopeSchema` in `@core/http`).
+- An optional machine-readable `code` may accompany the envelope (`{ error, code }`) when the client needs to branch on the cause (e.g. `workspace_open`, `ai_not_configured`); it is emerging endpoint-by-endpoint, surfaces as `ApiError.code`, and is not required.
 - `apiRequest`/`readEnvelope` surface this message automatically via `responseErrorMessage(res, fallback)` (also in `@core/http`), which prefers the `{ error }` envelope, then raw response text, then the fallback.
 - Server logs use the prefix `console.error('[<module>]', err)` — example: `'[plugin:acme.workflow]'`.
 
