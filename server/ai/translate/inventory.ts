@@ -13,10 +13,17 @@
  *   - `node:<nodeId>:<prop>` — a page node's translatable prop
  *   - `cell:<fieldId>`       — a data row's translatable cell
  *   - `slug`                 — the page/row slug
- *   - `seo.title` / `seo.description` — SEO meta (only when a source is supplied)
  * nodeIds are `nanoid()` values over a URL-safe alphabet (no colon), so the
  * `node:<nodeId>:<prop>` form is collision-free even though a prop key is
  * module-defined.
+ *
+ * SEO for rows: the built-in `seoTitle` / `seoDescription` cells are ordinary
+ * translatable text fields, so they ride the `cell:<fieldId>` id — but their
+ * WriteTarget is routed to `seo.title` / `seo.description`, because the Content
+ * UI and the publisher read a row's localized SEO from `localizations[locale].seo`,
+ * NOT from `.cells`. Routing is a WRITE-TARGET concern only: the collector still
+ * counts these cells in the surface hash, so the translatable surface (and thus
+ * the status hash) is unchanged.
  *
  * Patch contract: `buildPatch` returns a `LocaleContentOverride` carrying ONLY
  * the keys it just translated (plus `sourceHash`). It is a partial overlay, not
@@ -27,14 +34,9 @@
 
 import type { LocaleContentOverride } from '@core/page-tree'
 import type { TranslatableSurface, TranslatableRowSurface } from '@core/page-tree'
+import { POST_TYPE_FIELD_SEO_DESCRIPTION, POST_TYPE_FIELD_SEO_TITLE } from '@core/data/schemas'
 
 export type TranslateMode = 'missing' | 'all'
-
-/** Explicit SEO source strings to translate (the engine never invents these). */
-export interface SeoSource {
-  readonly title?: string
-  readonly description?: string
-}
 
 /** One request/response unit: an opaque id and the string to translate. */
 export interface InventoryItem {
@@ -85,34 +87,14 @@ function createCollector(mode: TranslateMode) {
   }
 }
 
-function addSeo(
-  collector: ReturnType<typeof createCollector>,
-  seo: SeoSource | undefined,
-  existing: LocaleContentOverride | undefined,
-): void {
-  if (seo?.title !== undefined) {
-    collector.add('seo.title', seo.title, { kind: 'seo', key: 'title' }, existing?.seo?.title)
-  }
-  if (seo?.description !== undefined) {
-    collector.add(
-      'seo.description',
-      seo.description,
-      { kind: 'seo', key: 'description' },
-      existing?.seo?.description,
-    )
-  }
-}
-
 /**
  * Build the inventory for a page. `title` is deliberately excluded — it is part
- * of the hash surface but has no per-locale override slot. SEO is included only
- * when the caller supplies source strings.
+ * of the hash surface but has no per-locale override slot.
  */
 export function buildPageInventory(
   surface: TranslatableSurface,
   existing: LocaleContentOverride | undefined,
   mode: TranslateMode,
-  seo: SeoSource | undefined,
 ): TranslationInventory {
   const collector = createCollector(mode)
 
@@ -129,31 +111,36 @@ export function buildPageInventory(
   }
 
   collector.add('slug', surface.slug, { kind: 'slug' }, existing?.slug)
-  addSeo(collector, seo, existing)
 
   return collector.build()
 }
 
-/** Build the inventory for a data row. */
+/**
+ * Build the inventory for a data row. The `seoTitle` / `seoDescription` built-in
+ * cells keep their `cell:<fieldId>` id but are routed to the `seo` WriteTarget
+ * (the Content UI + publisher read localized SEO from `localizations[locale].seo`,
+ * not `.cells`), and their `'missing'`-mode existence check reads the `seo` slot
+ * where the translation actually lands.
+ */
 export function buildRowInventory(
   surface: TranslatableRowSurface,
   existing: LocaleContentOverride | undefined,
   mode: TranslateMode,
-  seo: SeoSource | undefined,
 ): TranslationInventory {
   const collector = createCollector(mode)
 
   for (const fieldId of Object.keys(surface.cells)) {
-    collector.add(
-      `cell:${fieldId}`,
-      surface.cells[fieldId],
-      { kind: 'cell', fieldId },
-      existing?.cells?.[fieldId],
-    )
+    const text = surface.cells[fieldId]
+    if (fieldId === POST_TYPE_FIELD_SEO_TITLE) {
+      collector.add(`cell:${fieldId}`, text, { kind: 'seo', key: 'title' }, existing?.seo?.title)
+    } else if (fieldId === POST_TYPE_FIELD_SEO_DESCRIPTION) {
+      collector.add(`cell:${fieldId}`, text, { kind: 'seo', key: 'description' }, existing?.seo?.description)
+    } else {
+      collector.add(`cell:${fieldId}`, text, { kind: 'cell', fieldId }, existing?.cells?.[fieldId])
+    }
   }
 
   collector.add('slug', surface.slug, { kind: 'slug' }, existing?.slug)
-  addSeo(collector, seo, existing)
 
   return collector.build()
 }

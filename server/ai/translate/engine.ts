@@ -47,7 +47,6 @@ import {
   buildPageInventory,
   buildRowInventory,
   buildPatch,
-  type SeoSource,
   type TranslateMode,
   type TranslationInventory,
 } from './inventory'
@@ -63,8 +62,6 @@ export interface TranslatePageOptions {
   /** Target locale code (BCP-47). Its label is resolved from `siteSettings`. */
   readonly targetLocale: string
   readonly mode: TranslateMode
-  /** Explicit SEO source strings to translate; omitted ⇒ SEO is not translated. */
-  readonly seo?: SeoSource
   readonly signal?: AbortSignal
   readonly actorUserId: string
 }
@@ -77,7 +74,6 @@ export interface TranslateRowOptions {
   readonly siteSettings: SiteSettings
   readonly targetLocale: string
   readonly mode: TranslateMode
-  readonly seo?: SeoSource
   readonly signal?: AbortSignal
   readonly actorUserId: string
 }
@@ -140,10 +136,10 @@ export async function translatePage(
   db: DbClient,
   opts: TranslatePageOptions,
 ): Promise<TranslateResult> {
-  const { page, siteSettings, targetLocale, mode, seo, signal, actorUserId } = opts
+  const { page, siteSettings, targetLocale, mode, signal, actorUserId } = opts
 
   const surface = collectTranslatableSurface(page, pageTranslatablePropPredicate)
-  const inventory = buildPageInventory(surface, page.localizations?.[targetLocale], mode, seo)
+  const inventory = buildPageInventory(surface, page.localizations?.[targetLocale], mode)
   if (inventory.items.length === 0) {
     return emptyResult(inventory)
   }
@@ -198,12 +194,12 @@ export async function translateRow(
   db: DbClient,
   opts: TranslateRowOptions,
 ): Promise<TranslateResult> {
-  const { cells, slug, localizations, fields, siteSettings, targetLocale, mode, seo, signal, actorUserId } =
+  const { cells, slug, localizations, fields, siteSettings, targetLocale, mode, signal, actorUserId } =
     opts
 
   const predicate = rowTranslatableFieldPredicate(fields)
   const surface = collectTranslatableRowSurface(cells, slug, predicate)
-  const inventory = buildRowInventory(surface, localizations?.[targetLocale], mode, seo)
+  const inventory = buildRowInventory(surface, localizations?.[targetLocale], mode)
   if (inventory.items.length === 0) {
     return emptyResult(inventory)
   }

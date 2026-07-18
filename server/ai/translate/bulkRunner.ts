@@ -177,7 +177,7 @@ export async function listPendingTranslationItems(
     if (page.template?.enabled) continue // dynamic template pages render per row
     if (translationStatusFor(page, locale, pageTranslatablePropPredicate) === 'current') continue
     const surface = collectTranslatableSurface(page, pageTranslatablePropPredicate)
-    const inventory = buildPageInventory(surface, page.localizations?.[locale], mode, undefined)
+    const inventory = buildPageInventory(surface, page.localizations?.[locale], mode)
     if (inventory.items.length === 0) continue
     pending.push({ kind: 'page', row })
   }
@@ -192,7 +192,7 @@ export async function listPendingTranslationItems(
       const status = translationStatusForRow(row.cells, row.slug, row.localizations, locale, fieldPredicate)
       if (status === 'current') continue
       const surface = collectTranslatableRowSurface(row.cells, row.slug, fieldPredicate)
-      const inventory = buildRowInventory(surface, row.localizations?.[locale], mode, undefined)
+      const inventory = buildRowInventory(surface, row.localizations?.[locale], mode)
       if (inventory.items.length === 0) continue
       pending.push({ kind: 'row', row, table })
     }

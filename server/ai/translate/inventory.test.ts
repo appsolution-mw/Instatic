@@ -22,7 +22,7 @@ const pageSurface: TranslatableSurface = {
 
 describe('buildPageInventory', () => {
   it("mode 'all' emits every string (node props + slug) and omits the title", () => {
-    const inv = buildPageInventory(pageSurface, undefined, 'all', undefined)
+    const inv = buildPageInventory(pageSurface, undefined, 'all')
     const ids = inv.items.map((i) => i.id).sort()
     expect(ids).toEqual(['node:btn:label', 'node:h1:text', 'slug'])
     expect(inv.skippedExisting).toBe(0)
@@ -31,7 +31,7 @@ describe('buildPageInventory', () => {
   })
 
   it('id round-trips to the exact write target via the targets map', () => {
-    const inv = buildPageInventory(pageSurface, undefined, 'all', undefined)
+    const inv = buildPageInventory(pageSurface, undefined, 'all')
     expect(inv.targets.get('node:h1:text')).toEqual({ kind: 'node', nodeId: 'h1', prop: 'text' })
     expect(inv.targets.get('node:btn:label')).toEqual({ kind: 'node', nodeId: 'btn', prop: 'label' })
     expect(inv.targets.get('slug')).toEqual({ kind: 'slug' })
@@ -42,7 +42,7 @@ describe('buildPageInventory', () => {
       tree: { h1: { text: 'Hola' } },
       slug: 'acerca',
     }
-    const inv = buildPageInventory(pageSurface, existing, 'missing', undefined)
+    const inv = buildPageInventory(pageSurface, existing, 'missing')
     const ids = inv.items.map((i) => i.id)
     // h1.text and slug already translated → skipped; only btn.label remains.
     expect(ids).toEqual(['node:btn:label'])
@@ -51,33 +51,14 @@ describe('buildPageInventory', () => {
 
   it("mode 'all' re-sends everything even when overrides exist", () => {
     const existing: LocaleContentOverride = { tree: { h1: { text: 'Hola' } }, slug: 'acerca' }
-    const inv = buildPageInventory(pageSurface, existing, 'all', undefined)
+    const inv = buildPageInventory(pageSurface, existing, 'all')
     expect(inv.items.map((i) => i.id).sort()).toEqual(['node:btn:label', 'node:h1:text', 'slug'])
     expect(inv.skippedExisting).toBe(0)
   })
 
-  it('includes SEO items only when a source is supplied, respecting mode', () => {
-    const withSeo = buildPageInventory(pageSurface, undefined, 'all', {
-      title: 'My title',
-      description: 'My description',
-    })
-    const seoItems = withSeo.items.filter((i) => i.id.startsWith('seo.'))
-    expect(seoItems.map((i) => i.id).sort()).toEqual(['seo.description', 'seo.title'])
-    expect(withSeo.targets.get('seo.title')).toEqual({ kind: 'seo', key: 'title' })
-
-    // Missing mode with an existing seo.title override skips only that key.
-    const existing: LocaleContentOverride = { seo: { title: 'Mi título' } }
-    const partial = buildPageInventory(pageSurface, existing, 'missing', {
-      title: 'My title',
-      description: 'My description',
-    })
-    const partialSeo = partial.items.filter((i) => i.id.startsWith('seo.')).map((i) => i.id)
-    expect(partialSeo).toEqual(['seo.description'])
-  })
-
   it('omits blank source strings', () => {
     const surface: TranslatableSurface = { slug: 'x', title: 'T', nodes: { n: { text: '   ' } } }
-    const inv = buildPageInventory(surface, undefined, 'all', undefined)
+    const inv = buildPageInventory(surface, undefined, 'all')
     expect(inv.items.map((i) => i.id)).toEqual(['slug'])
   })
 })
@@ -93,15 +74,46 @@ const rowSurface: TranslatableRowSurface = {
 
 describe('buildRowInventory', () => {
   it("mode 'all' emits cell:<fieldId> ids + slug", () => {
-    const inv = buildRowInventory(rowSurface, undefined, 'all', undefined)
+    const inv = buildRowInventory(rowSurface, undefined, 'all')
     expect(inv.items.map((i) => i.id).sort()).toEqual(['cell:body', 'cell:title', 'slug'])
     expect(inv.targets.get('cell:title')).toEqual({ kind: 'cell', fieldId: 'title' })
   })
 
   it("mode 'missing' skips already-translated cells", () => {
     const existing: LocaleContentOverride = { cells: { title: 'Hallo' } }
-    const inv = buildRowInventory(rowSurface, existing, 'missing', undefined)
+    const inv = buildRowInventory(rowSurface, existing, 'missing')
     expect(inv.items.map((i) => i.id).sort()).toEqual(['cell:body', 'slug'])
+    expect(inv.skippedExisting).toBe(1)
+  })
+
+  it('routes seoTitle / seoDescription cells to the seo WriteTarget (not cells)', () => {
+    const surface: TranslatableRowSurface = {
+      slug: 'hello',
+      cells: { title: 'Hello', seoTitle: 'SEO Title', seoDescription: 'SEO Description' },
+    }
+    const inv = buildRowInventory(surface, undefined, 'all')
+    // Ids keep the opaque `cell:<fieldId>` form (unchanged surface/hash)...
+    expect(inv.items.map((i) => i.id).sort()).toEqual([
+      'cell:seoDescription',
+      'cell:seoTitle',
+      'cell:title',
+      'slug',
+    ])
+    // ...but their write target is `seo`, so the translation lands in `.seo`.
+    expect(inv.targets.get('cell:seoTitle')).toEqual({ kind: 'seo', key: 'title' })
+    expect(inv.targets.get('cell:seoDescription')).toEqual({ kind: 'seo', key: 'description' })
+    expect(inv.targets.get('cell:title')).toEqual({ kind: 'cell', fieldId: 'title' })
+  })
+
+  it("mode 'missing' checks the seo slot (not cells) for an existing SEO override", () => {
+    const surface: TranslatableRowSurface = {
+      slug: 'hello',
+      cells: { seoTitle: 'SEO Title', seoDescription: 'SEO Description' },
+    }
+    // seo.title already translated → skipped; seo.description still pending.
+    const existing: LocaleContentOverride = { seo: { title: 'Título SEO' } }
+    const inv = buildRowInventory(surface, existing, 'missing')
+    expect(inv.items.map((i) => i.id).sort()).toEqual(['cell:seoDescription', 'slug'])
     expect(inv.skippedExisting).toBe(1)
   })
 })

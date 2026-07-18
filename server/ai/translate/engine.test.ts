@@ -250,4 +250,44 @@ describe('translateRow — happy path', () => {
     expect(result.translated).toBe(3)
     expect(calls.length).toBe(1)
   })
+
+  it('routes seoTitle / seoDescription cells into patch.seo, never patch.cells', async () => {
+    await setDefault(db, 'content')
+    const seoFields = [
+      { type: 'text', id: 'title', label: 'Title' },
+      { type: 'text', id: 'seoTitle', label: 'SEO title' },
+      { type: 'longText', id: 'seoDescription', label: 'SEO description' },
+      { type: 'text', id: 'slug', label: 'Slug' },
+    ] as unknown as Parameters<typeof translateRow>[1]['fields']
+
+    stubFetch(() =>
+      sseResponse(
+        anthropicToolStream('submit_translations', {
+          items: [
+            { id: 'cell:title', text: 'Hallo' },
+            { id: 'cell:seoTitle', text: 'SEO Titel' },
+            { id: 'cell:seoDescription', text: 'SEO Beschreibung' },
+          ],
+        }),
+      ),
+    )
+
+    const result = await translateRow(db, {
+      cells: { title: 'Hello', seoTitle: 'SEO Title', seoDescription: 'SEO Description', slug: 'hello' },
+      slug: 'hello',
+      localizations: undefined,
+      fields: seoFields,
+      siteSettings,
+      targetLocale: 'de',
+      mode: 'all',
+      actorUserId: 'u1',
+    })
+
+    // SEO lands in `.seo` (where the Content UI + publisher read it)...
+    expect(result.patch?.seo).toEqual({ title: 'SEO Titel', description: 'SEO Beschreibung' })
+    // ...and NOT in `.cells` (the old, invisible slot).
+    expect(result.patch?.cells).toEqual({ title: 'Hallo' })
+    expect(result.patch?.cells?.seoTitle).toBeUndefined()
+    expect(result.patch?.cells?.seoDescription).toBeUndefined()
+  })
 })

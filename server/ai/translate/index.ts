@@ -10,7 +10,7 @@ export type {
   TranslateRowOptions,
   TranslateResult,
 } from './engine'
-export type { TranslateMode, SeoSource } from './inventory'
+export type { TranslateMode } from './inventory'
 export { translateTarget } from './target'
 export type { TranslateTargetInput } from './target'
 export { applyTranslationPatch } from './serverApply'
