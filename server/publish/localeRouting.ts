@@ -66,30 +66,21 @@ export function resolveRequestLocale(
   return { locale: locales[0], innerPath: pathname }
 }
 
-/** The lowercased hostname of a parseable http(s) `siteUrl`, else null. */
-export function canonicalMainHost(siteUrl: string | undefined): string | null {
-  if (!siteUrl) return null
-  try {
-    const url = new URL(siteUrl)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    return url.hostname.toLowerCase()
-  } catch {
-    return null
-  }
-}
-
 /**
- * The scheme (`'https:'` / `'http:'`) of a parseable http(s) `siteUrl`, else
- * null. Drives the absolute origin of the canonical redirect to a locale's
- * domain — the target inherits the main site's scheme (no per-locale scheme
- * override this phase).
+ * The canonical main site identity parsed from `settings.siteUrl`: its
+ * lowercased hostname and its scheme (`'https:'` / `'http:'`). Null when
+ * `siteUrl` is unset, unparseable, or not http(s). The host drives
+ * canonical-main-host detection (`domainLocaleForPrefixRequest`); the scheme
+ * drives the absolute origin of the canonical redirect to a locale's domain —
+ * the target inherits the main site's scheme (no per-locale scheme override
+ * this phase).
  */
-export function canonicalSiteScheme(siteUrl: string | undefined): string | null {
+export function parseCanonicalSite(siteUrl: string | undefined): { host: string; scheme: string } | null {
   if (!siteUrl) return null
   try {
     const url = new URL(siteUrl)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    return url.protocol
+    return { host: url.hostname.toLowerCase(), scheme: url.protocol }
   } catch {
     return null
   }
@@ -109,8 +100,8 @@ export function domainLocaleForPrefixRequest(
   host: string | undefined,
   siteUrl: string | undefined,
 ): { locale: ResolvedLocale; innerPath: string } | null {
-  const mainHost = canonicalMainHost(siteUrl)
-  if (!mainHost || !host || normalizeHost(host) !== mainHost) return null
+  const mainSite = parseCanonicalSite(siteUrl)
+  if (!mainSite || !host || normalizeHost(host) !== mainSite.host) return null
   const prefixMatch = matchPrefixLocale(pathname, locales)
   if (!prefixMatch || !prefixMatch.locale.domain) return null
   return prefixMatch

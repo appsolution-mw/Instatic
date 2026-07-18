@@ -52,6 +52,7 @@ import { buildPublishedSiteCssBundle } from './siteCssBundle'
 import { bakePublishedDataRowArtefacts } from './bakeDataRows'
 import { buildSitemapXml } from './sitemap'
 import { bumpPublishVersion, getPublishVersion, withPublishLock } from './publishState'
+import { warmLatestSnapshotMemo } from './publishedSnapshotCache'
 
 interface PublishResult {
   publishedPages: number
@@ -357,6 +358,13 @@ async function publishDraftSiteLocked(
   // window where the freshly-swapped shells (stamped nextPublishVersion) are
   // live while the version counter still reads the old value.
   bumpPublishVersion()
+
+  // Re-warm the snapshot memo for the version that just became current so the
+  // router's zero-DB locale fast path never runs cold after a publish. The row
+  // bake above warms it too (when it runs) — but it early-returns on a
+  // rows-less site and is skipped entirely without an uploadsDir, so this
+  // unconditional warm is the one that covers EVERY full publish.
+  await warmLatestSnapshotMemo(db)
 
   return { publishedPages }
 }

@@ -27,7 +27,7 @@ import type { Page, PageNode, SiteDocument } from '@core/page-tree'
 import type { PublishedPageSnapshot } from '../repositories/publish'
 import { getLatestPublishedSiteSnapshot } from '../repositories/publish'
 import { collectLoopNodes } from './loopPrefetch'
-import { createVersionedSingleFlight } from './publishState'
+import { createVersionedSingleFlight, getPublishVersion } from './publishState'
 
 // ---------------------------------------------------------------------------
 // Latest snapshot
@@ -57,6 +57,29 @@ export function getLatestSnapshotForVersion(
  */
 export function peekLatestSnapshotForVersion(version: number): PublishedPageSnapshot | undefined {
   return snapshotMemo.peek(version)
+}
+
+/**
+ * Warm the snapshot memo for the CURRENT publish version with one DB read
+ * (a no-op when already warm). The public router's zero-DB fast paths read
+ * locale settings from `peekLatestSnapshotForVersion` — on a cold memo they
+ * degrade to the implicit default locale, which on a fully-static site (every
+ * route a Layer A hit, nothing ever falls through to the loading resolver)
+ * would serve a domain host the DEFAULT locale's artefacts indefinitely. This
+ * closes that window at the two places a cold memo is minted: server boot
+ * (`server/index.ts`) and immediately after every `bumpPublishVersion()`
+ * (`publishSite.ts` / `publishRow.ts` — unconditional, so a rows-less or
+ * uploadsDir-less publish still warms).
+ *
+ * Failure is non-fatal: the memo self-heals on the next live-render request,
+ * and a warm miss must never fail a publish or a boot.
+ */
+export async function warmLatestSnapshotMemo(db: DbClient): Promise<void> {
+  try {
+    await getLatestSnapshotForVersion(db, getPublishVersion())
+  } catch (err) {
+    console.error('[publish] failed to warm the published-snapshot memo:', err)
+  }
 }
 
 // ---------------------------------------------------------------------------

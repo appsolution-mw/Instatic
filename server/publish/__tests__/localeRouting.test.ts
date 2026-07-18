@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { ResolvedLocale } from '@core/page-tree'
-import { canonicalMainHost, canonicalSiteScheme, domainLocaleForPrefixRequest, resolveRequestLocale } from '../localeRouting'
+import { domainLocaleForPrefixRequest, parseCanonicalSite, resolveRequestLocale } from '../localeRouting'
 
 const de: ResolvedLocale = { code: 'de', label: 'Deutsch', basePath: '', published: true, fallback: 'primary', isDefault: true }
 const en: ResolvedLocale = { code: 'en', label: 'English', basePath: '/en', published: true, fallback: 'primary', isDefault: false }
@@ -64,30 +64,17 @@ describe('resolveRequestLocale', () => {
   })
 })
 
-describe('canonicalMainHost', () => {
-  test('returns the lowercased hostname of a parseable http(s) URL', () => {
-    expect(canonicalMainHost('https://www.example.com')).toBe('www.example.com')
-    expect(canonicalMainHost('http://Example.COM/path')).toBe('example.com')
-    expect(canonicalMainHost('https://example.com:8443')).toBe('example.com')
+describe('parseCanonicalSite', () => {
+  test('returns the lowercased hostname and scheme of a parseable http(s) URL', () => {
+    expect(parseCanonicalSite('https://www.example.com')).toEqual({ host: 'www.example.com', scheme: 'https:' })
+    expect(parseCanonicalSite('http://Example.COM/path')).toEqual({ host: 'example.com', scheme: 'http:' })
+    expect(parseCanonicalSite('https://example.com:8443')).toEqual({ host: 'example.com', scheme: 'https:' })
   })
   test('returns null for non-http(s), unparseable, or missing values', () => {
-    expect(canonicalMainHost('ftp://example.com')).toBeNull()
-    expect(canonicalMainHost('not a url')).toBeNull()
-    expect(canonicalMainHost('')).toBeNull()
-    expect(canonicalMainHost(undefined)).toBeNull()
-  })
-})
-
-describe('canonicalSiteScheme', () => {
-  test('returns the scheme of a parseable http(s) URL', () => {
-    expect(canonicalSiteScheme('https://example.com')).toBe('https:')
-    expect(canonicalSiteScheme('http://example.com:8443/path')).toBe('http:')
-  })
-  test('returns null for non-http(s), unparseable, or missing values', () => {
-    expect(canonicalSiteScheme('ftp://example.com')).toBeNull()
-    expect(canonicalSiteScheme('not a url')).toBeNull()
-    expect(canonicalSiteScheme('')).toBeNull()
-    expect(canonicalSiteScheme(undefined)).toBeNull()
+    expect(parseCanonicalSite('ftp://example.com')).toBeNull()
+    expect(parseCanonicalSite('not a url')).toBeNull()
+    expect(parseCanonicalSite('')).toBeNull()
+    expect(parseCanonicalSite(undefined)).toBeNull()
   })
 })
 

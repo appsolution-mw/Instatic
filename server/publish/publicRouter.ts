@@ -119,7 +119,7 @@ import { getOrRender, peek } from './renderCache'
 import { getLatestSnapshotForVersion, peekLatestSnapshotForVersion } from './publishedSnapshotCache'
 import { getPublishVersion, registerVersionedCacheReset } from './publishState'
 import { canonicalRenderQuery } from './loopPrefetch'
-import { canonicalSiteScheme, domainLocaleForPrefixRequest, resolveRequestLocale } from './localeRouting'
+import { domainLocaleForPrefixRequest, parseCanonicalSite, resolveRequestLocale } from './localeRouting'
 
 // ---------------------------------------------------------------------------
 // Path helpers
@@ -515,7 +515,9 @@ export async function renderPublicResolution(
     peeked?.site.settings.siteUrl,
   )
   if (canonical) {
-    const scheme = canonicalSiteScheme(peeked?.site.settings.siteUrl)!
+    // Non-null by construction: `domainLocaleForPrefixRequest` only fires when
+    // it parsed the same siteUrl to a canonical host.
+    const { scheme } = parseCanonicalSite(peeked?.site.settings.siteUrl)!
     const location = `${scheme}//${canonical.locale.domain}${canonical.innerPath}${url.search}`
     return new Response(null, { status: 301, headers: { location } })
   }

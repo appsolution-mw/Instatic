@@ -32,6 +32,7 @@ import { renderPublishedDataRowTemplate } from './publicRenderer'
 import { applyPublishedHtmlPipeline } from './publishedHtmlPipeline'
 import { removeArtefactInPlace, updateArtefactInPlace } from './staticArtefact'
 import { bumpPublishVersion, getPublishVersion, withPublishLock } from './publishState'
+import { warmLatestSnapshotMemo } from './publishedSnapshotCache'
 
 export interface PublishDataRowResult {
   row: DataRow
@@ -78,6 +79,12 @@ async function publishDataRowLocked(
   // Layer B: invalidate the in-memory render cache so the next visitor request
   // re-renders against the freshly committed row version.
   bumpPublishVersion()
+
+  // Re-warm the snapshot memo for the version that just became current so the
+  // router's zero-DB locale fast path never runs cold after a row publish
+  // (unconditional — an uploadsDir-less publish skips the artefact write above
+  // but still bumps).
+  await warmLatestSnapshotMemo(db)
 
   return { row, version }
 }
