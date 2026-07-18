@@ -142,6 +142,8 @@ const response =
   ?? (await handleMediaRoutes(req, db, …))
   ?? (await handlePluginsRoutes(req, db, …))
   ?? (await handleDataRoutes(req, db))
+  ?? (await handleTranslateRunRoutes(req, db))   // before /translate (exact path)
+  ?? (await handleTranslateRoutes(req, db))
   ?? (await handleDashboardRoutes(req, db))
   ?? (await handleFontsRoutes(req, db, …))
   ?? (await handlePublishRoutes(req, db))
@@ -150,7 +152,9 @@ const response =
   ?? (await handleImportRoute(req, db, options))
 ```
 
-Each group module owns its URL matching and returns `Response | null`. The first non-null wins. Order matters — handler order comments in `index.ts` document the load-bearing precedence (e.g. media folder/storage routes must run before `/media/:id` because that pattern would otherwise eat them).
+Each group module owns its URL matching and returns `Response | null`. The first non-null wins. Order matters — handler order comments in `index.ts` document the load-bearing precedence (e.g. media folder/storage routes must run before `/media/:id` because that pattern would otherwise eat them; `handleTranslateRunRoutes` runs before `handleTranslateRoutes` so `/translate/runs*` doesn't fall through to the exact `/translate` match).
+
+`handleTranslateRoutes` (`translate.ts`) and `handleTranslateRunRoutes` (`translateRuns.ts`) are the AI-translation endpoints: a per-target `POST /translate` (return-to-caller or headless server-apply) plus the bulk-run trio (`POST /translate/runs`, `GET /translate/runs?locale=`, `POST /translate/runs/:id/cancel`) backed by the leader-locked scheduler in `server/ai/translate/bulkRunner.ts` (see "HA leader election" below). Full design: [docs/features/localization.md](features/localization.md) → "AI-assisted translation".
 
 ### Route dispatch — `routeTable.ts`
 
@@ -451,7 +455,7 @@ await withSchedulerLeaderLock(db, LOCK_KEY, '[my-scheduler]', async () => {
 
 `withSchedulerLeaderLock` issues `pg_try_advisory_lock(lockKey)` — returning the lock immediately or not at all. If this instance wins, it runs `fn` and releases the lock in a `finally` block. If another instance holds the lock, it returns `undefined` and the body is skipped.
 
-Each tick loop passes its own distinct `lockKey` so the plugin scheduler and the publish scheduler don't contend with each other. On SQLite (single-instance by definition) the module catches the "no such function" error and returns a no-op sentinel — the body always runs.
+Each tick loop passes its own distinct `lockKey` so the plugin scheduler, the publish scheduler, and the bulk-translation scheduler don't contend with each other: publish uses `982410937`, plugins use `712830541`, and the bulk-translation runner (`server/ai/translate/bulkRunner.ts`) uses `448190273`. On SQLite (single-instance by definition) the module catches the "no such function" error and returns a no-op sentinel — the body always runs.
 
 The lock is **released between ticks**, so a crashed leader hands off naturally at the next interval. Tested by `server/db/__tests__/advisoryLock.test.ts` (unit, with a fake DbClient) and `server/__tests__/schedulers-advisory-lock.test.ts` (integration, against a real SQLite client).
 

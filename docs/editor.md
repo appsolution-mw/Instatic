@@ -377,6 +377,8 @@ Secondary-locale mode is enforced entirely in the helpers seam (`src/admin/pages
 
 The canvas renders the overlay: `selectActiveCanvasPage` applies `localizePage(page, locale, false)` in secondary mode (single-slot memo keyed on primary-page identity + locale), and `NodeRenderer` stamps `data-locale-untranslated="true"` on nodes with a translatable surface but no override yet (achromatic opacity tint from `EditorChromeInjector`). Per-locale slug + SEO are edited in `LocalizePageDialog` (`src/admin/shared/dialogs/LocalizePageDialog/`, opened from the Site Explorer page context menu), a "Reset translation override" node context-menu item calls `resetNodeLocaleOverride`, and the Site Explorer shows per-page translation-status chips (Untranslated / Outdated / none). Full model: [docs/features/localization.md](features/localization.md).
 
+Both `LocaleSwitcher` (for the active secondary locale) and `LocalizePageDialog` also offer a status-aware "Translate" / "Re-translate" action, driving `POST /admin/api/cms/translate` through the shared `useTranslatePageAction` hook and applying the returned patch as one undo step via the store's `applyLocaleOverridePatch` action — see [docs/features/localization.md](features/localization.md) → "AI-assisted translation" for the full engine/endpoint/UI design.
+
 ### Selectors and subscriptions
 
 Components subscribe to the store via `useEditorStore(selector)`. `subscribeWithSelector` keeps re-renders narrow:
