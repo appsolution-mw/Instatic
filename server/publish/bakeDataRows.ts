@@ -53,7 +53,7 @@ interface DataRowBakeResult {
   cssBundles: SiteCssBundle[]
   /**
    * One entry per routable row (routeBase + primary slug + localizations),
-   * regardless of which locale artefacts actually baked — `buildSitemapXml`
+   * regardless of which locale artefacts actually baked — `buildSitemaps`
    * re-derives the per-locale hide-rule itself. The sitemap bake in
    * `publishSite.ts` reuses this instead of re-querying every row.
    */
@@ -123,7 +123,7 @@ export async function bakePublishedDataRowArtefacts(
     if (!row) continue
 
     // Every routable row feeds the sitemap bake, regardless of which
-    // locale(s) it ends up baking below — `buildSitemapXml` re-applies the
+    // locale(s) it ends up baking below — `buildSitemaps` re-applies the
     // hide-rule per locale from `localizations` itself.
     result.rows.push({ routeBase: route.tableRouteBase, slug: row.slug, localizations: row.localizations })
 

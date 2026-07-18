@@ -761,6 +761,62 @@ describe('publishDraftSite — per-locale bake', () => {
     expect(res.status).toBe(200)
     expect(await res.text()).toContain('Accueil FR')
   })
+
+  it('bakes a root sitemap (main-host URLs only) plus a per-domain sitemap, and serves them host-aware', async () => {
+    // de = default (main host), en = prefix (main host), fr = domain locale.
+    const home = localizedTextPage('page_home', 'index', 'Home DE')
+    const about = localizedTextPage('page_about', 'ueber-uns', 'About DE', {
+      en: { slug: 'about' },
+      fr: { slug: 'a-propos' },
+    })
+    const db = buildLocaleFakeDb([home, about], 'https://example.com', {
+      defaultLocale: 'de',
+      locales: [
+        { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+        { code: 'en', label: 'English', pathPrefix: 'en', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', pathPrefix: 'fr', domain: 'example.fr', published: true, fallback: 'primary' },
+      ],
+    })
+
+    const { publishDraftSite } = await import('../../../server/publish/publishSite')
+    await publishDraftSite(db, 'user-1', uploadsDir)
+
+    // Root sitemap: only main-host URLs (de + en), never the fr domain URLs.
+    const rootBytes = await readStaticAsset(uploadsDir, '/sitemap.xml')
+    expect(rootBytes).not.toBeNull()
+    const rootXml = new TextDecoder().decode(rootBytes!)
+    expect(rootXml).toContain('<loc>https://example.com/ueber-uns</loc>')
+    expect(rootXml).toContain('<loc>https://example.com/en/about</loc>')
+    expect(rootXml).not.toContain('<loc>https://example.fr/')
+    // But reciprocal alternates still reference the fr domain URL.
+    expect(rootXml).toContain('href="https://example.fr/a-propos"')
+
+    // Per-domain sitemap: only the fr domain URLs, absolute on example.fr.
+    const frBytes = await readStaticAsset(uploadsDir, '/fr/sitemap.xml')
+    expect(frBytes).not.toBeNull()
+    const frXml = new TextDecoder().decode(frBytes!)
+    expect(frXml).toContain('<loc>https://example.fr/a-propos</loc>')
+    expect(frXml).not.toContain('<loc>https://example.com/')
+
+    // Host-aware serving: the fr domain host reads the fr sitemap; the main host
+    // (and any other host) reads the root. The warm memo means zero per-request DB.
+    const throwingDb = createFakeDb(async (sql: string): Promise<DbResult> => {
+      throw new Error(`unexpected DB query serving a warm sitemap request: ${sql.slice(0, 80)}`)
+    })
+
+    const frRes = await handleServerRequest(new Request('http://example.fr/sitemap.xml'), { db: throwingDb, uploadsDir })
+    expect(frRes.status).toBe(200)
+    expect(await frRes.text()).toBe(frXml)
+
+    const mainRes = await handleServerRequest(new Request('http://example.com/sitemap.xml'), { db: throwingDb, uploadsDir })
+    expect(mainRes.status).toBe(200)
+    expect(await mainRes.text()).toBe(rootXml)
+
+    // An unknown host falls back to the root sitemap.
+    const unknownRes = await handleServerRequest(new Request('http://unknown.example/sitemap.xml'), { db: throwingDb, uploadsDir })
+    expect(unknownRes.status).toBe(200)
+    expect(await unknownRes.text()).toBe(rootXml)
+  })
 })
 
 describe('publicRouter — Layer A disk fast-path', () => {
