@@ -65,7 +65,7 @@ import { VisualComponentSchema, vcSlugFromName, type VisualComponent } from '@co
 import { SavedLayoutSchema, layoutSlugFromName, type SavedLayout } from '@core/layouts'
 import type { Page } from '@core/page-tree'
 import { badRequest, jsonResponse, methodNotAllowed, readValidatedBody } from '../../http'
-import { bumpPublishVersionSerialized } from '../../publish/publishedSnapshotCache'
+import { bumpPublishVersionSerialized } from '../../publish/publishState'
 import { Type, type Static } from '@core/utils/typeboxHelpers'
 import { CMS_API_PREFIX } from './shared'
 import { ForbiddenSiteChangeError, validateSiteWriteDiff } from './siteDiff'

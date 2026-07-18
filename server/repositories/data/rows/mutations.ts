@@ -19,7 +19,7 @@
 import { nanoid } from 'nanoid'
 import type { DbClient } from '../../../db/client'
 import type { DataRow, DataRowStatus, DeletedRowSummary } from '@core/data/schemas'
-import { bumpPublishVersionSerialized } from '../../../publish/publishedSnapshotCache'
+import { bumpPublishVersionSerialized } from '../../../publish/publishState'
 import { type InsertDataRowInput, type UpdateDataRowDraftInput } from './mapper'
 import { isoDateOrNull } from '@core/utils/isoDate'
 import { getDataRow } from './read'

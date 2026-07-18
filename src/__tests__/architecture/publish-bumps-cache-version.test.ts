@@ -5,9 +5,10 @@
  * `bumpPublishVersionSerialized(db)` (retractions outside a publish:
  * unpublish, soft-delete, table move — the `db` threads through so the
  * serialized bump can re-warm the snapshot memo, closing the wrong-language
- * window on fully-static sites) — and imports it from its sanctioned module:
- * `publishState` for the bare bump, `publishedSnapshotCache` for the
- * serialized bump-and-rewarm.
+ * window on fully-static sites) — and imports it from the publish-state
+ * module. The warm itself is hooked into `publishState` by
+ * `publishedSnapshotCache` via `registerPostBumpWarm`, keeping the state
+ * leaf free of repository imports (cycle-gated).
  *
  * Covered files:
  *   - server/publish/publishSite.ts             (publishDraftSite)
@@ -29,13 +30,13 @@ function read(relative: string): string {
 }
 
 /**
- * The relative import path from `file` to the module its bump comes from.
- * Asserted so that moving either module would break this gate.
+ * The relative import path from `file` to the publish-state module.
+ * Asserted so that moving the publish-state module would break this gate.
  */
 const EXPECTED_IMPORT_PATHS: Record<string, string> = {
   'server/publish/publishSite.ts': "'./publishState'",
   'server/publish/publishRow.ts': "'./publishState'",
-  'server/repositories/data/rows/mutations.ts': "'../../../publish/publishedSnapshotCache'",
+  'server/repositories/data/rows/mutations.ts': "'../../../publish/publishState'",
 }
 
 const FILES_UNDER_TEST = Object.keys(EXPECTED_IMPORT_PATHS)
@@ -50,10 +51,10 @@ describe('publish-bumps-cache-version', () => {
       expect(bumps).toBe(true)
     })
 
-    it(`${file} imports bumpPublishVersion from its sanctioned module`, () => {
+    it(`${file} imports bumpPublishVersion from the publish-state module`, () => {
       const src = read(file)
       const expectedPath = EXPECTED_IMPORT_PATHS[file]
-      // The import must name the sanctioned module as the source and include
+      // The import must name publishState as the source and include
       // bumpPublishVersion (the Serialized variant matches by prefix).
       const hasImport =
         src.includes(`from ${expectedPath}`) &&

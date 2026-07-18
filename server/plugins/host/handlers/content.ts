@@ -45,7 +45,7 @@ import {
 } from '../../../repositories/data'
 import { publishDataRow } from '../../../publish/publishRow'
 import { republishAllPages } from '../../../publish/republish'
-import { bumpPublishVersionSerialized } from '../../../publish/publishedSnapshotCache'
+import { bumpPublishVersionSerialized } from '../../../publish/publishState'
 import { applyContentEntryCellsFilter } from '../../../publish/contentEvents'
 import type { DbClient } from '../../../db/client'
 import { assertContentTableAccess } from '../registry'

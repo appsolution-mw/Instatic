@@ -15,12 +15,14 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { DbClient, DbResult } from '../../db'
 import type { PublishedPageSnapshot } from '../../repositories/publish'
+// Importing the cache module also registers its post-bump warm hook into
+// `publishState` (`registerPostBumpWarm`) — exactly as the server does — so
+// the `bumpPublishVersionSerialized` tests below observe the re-warm.
 import {
-  bumpPublishVersionSerialized,
   peekLatestSnapshotForVersion,
   warmLatestSnapshotMemo,
 } from '../publishedSnapshotCache'
-import { getPublishVersion, resetPublishStateForTests } from '../publishState'
+import { bumpPublishVersionSerialized, getPublishVersion, resetPublishStateForTests } from '../publishState'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 

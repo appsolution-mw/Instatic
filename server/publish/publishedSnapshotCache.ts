@@ -27,7 +27,7 @@ import type { Page, PageNode, SiteDocument } from '@core/page-tree'
 import type { PublishedPageSnapshot } from '../repositories/publish'
 import { getLatestPublishedSiteSnapshot } from '../repositories/publish'
 import { collectLoopNodes } from './loopPrefetch'
-import { bumpPublishVersion, createVersionedSingleFlight, getPublishVersion, withPublishLock } from './publishState'
+import { createVersionedSingleFlight, getPublishVersion, registerPostBumpWarm } from './publishState'
 
 // ---------------------------------------------------------------------------
 // Latest snapshot
@@ -82,29 +82,13 @@ export async function warmLatestSnapshotMemo(db: DbClient): Promise<void> {
   }
 }
 
-/**
- * Bump the publish version under the publish lock, then re-warm the snapshot
- * memo for the new version. The serialization matters (ISS-038): a bare bump
- * racing a publish's read-version → bake → bump window would mis-stamp its
- * baked hole shells as permanently stale. Call this from every content
- * mutation that retracts or moves a published route outside a publish —
- * unpublish, soft-delete, table move — so the render cache and the versioned
- * snapshot memos stop serving the retracted route.
- *
- * The re-warm closes the same wrong-language window `warmLatestSnapshotMemo`
- * exists for: without it, a retraction on a fully-static site would leave the
- * memo cold and a domain-locale host would be served the default locale's
- * artefacts until the next live render, publish, or restart. Threading the
- * `db` through this signature keeps the warm impossible to forget at future
- * call sites. The warm itself is tolerant (never throws).
- *
- * NEVER call inside an open DB transaction: the publish lock may be held by a
- * publish that is itself queued behind the transaction chain (deadlock).
- */
-export async function bumpPublishVersionSerialized(db: DbClient): Promise<void> {
-  await withPublishLock(async () => { bumpPublishVersion() })
-  await warmLatestSnapshotMemo(db)
-}
+// `bumpPublishVersionSerialized` (the retraction paths' bump-and-rewarm)
+// lives in `publishState.ts` — repositories import it, and this module
+// depends on `repositories/publish` for its loader, so hosting it here would
+// close a repository → cache → repository import cycle. The state leaf calls
+// back into the warm through this registration instead (the same inversion
+// every versioned memo already uses for its test reset).
+registerPostBumpWarm(warmLatestSnapshotMemo)
 
 // ---------------------------------------------------------------------------
 // nodeId → page index (Layer C holes)
