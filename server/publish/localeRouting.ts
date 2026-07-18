@@ -79,6 +79,23 @@ export function canonicalMainHost(siteUrl: string | undefined): string | null {
 }
 
 /**
+ * The scheme (`'https:'` / `'http:'`) of a parseable http(s) `siteUrl`, else
+ * null. Drives the absolute origin of the canonical redirect to a locale's
+ * domain — the target inherits the main site's scheme (no per-locale scheme
+ * override this phase).
+ */
+export function canonicalSiteScheme(siteUrl: string | undefined): string | null {
+  if (!siteUrl) return null
+  try {
+    const url = new URL(siteUrl)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url.protocol
+  } catch {
+    return null
+  }
+}
+
+/**
  * When the request arrives on the canonical main host (the host of
  * `settings.siteUrl`) at a domain locale's PREFIX path, return that locale and
  * its inner path — this drives the canonical 301 to the locale's own domain.

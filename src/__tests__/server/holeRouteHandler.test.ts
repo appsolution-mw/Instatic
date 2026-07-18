@@ -542,6 +542,24 @@ describe('handleHoleRequest — locale parameter', () => {
     expect(body).not.toContain('Hello from hole')
   })
 
+  it('resolves the locale from ?locale= regardless of the request host (domain-host fragment)', async () => {
+    // Fragment fetches run same-origin on the domain host (e.g. example.fr).
+    // The handler is host-independent — it reads `?locale=` only — so a request
+    // whose hostname is a configured locale domain renders byte-identically to
+    // the localhost request above. Proves no host logic leaked into the hole path.
+    const snapshot = makeLocalizedSnapshot()
+    const db = makeFakeDb(snapshot)
+    const version = getPublishVersion()
+
+    const local = new URL(`http://localhost/_instatic/hole/text-node?v=${version}&locale=de`)
+    const localBody = await (await handleHoleRequest(new Request(local), local, { db })).text()
+
+    const domain = new URL(`http://example.fr/_instatic/hole/text-node?v=${version}&locale=de`)
+    const res = await handleHoleRequest(new Request(domain), domain, { db })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe(localBody)
+  })
+
   it('renders the primary (English) content when no ?locale= is given, even on a localized site', async () => {
     const snapshot = makeLocalizedSnapshot()
     const db = makeFakeDb(snapshot)

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { ResolvedLocale } from '@core/page-tree'
-import { canonicalMainHost, domainLocaleForPrefixRequest, resolveRequestLocale } from '../localeRouting'
+import { canonicalMainHost, canonicalSiteScheme, domainLocaleForPrefixRequest, resolveRequestLocale } from '../localeRouting'
 
 const de: ResolvedLocale = { code: 'de', label: 'Deutsch', basePath: '', published: true, fallback: 'primary', isDefault: true }
 const en: ResolvedLocale = { code: 'en', label: 'English', basePath: '/en', published: true, fallback: 'primary', isDefault: false }
@@ -75,6 +75,19 @@ describe('canonicalMainHost', () => {
     expect(canonicalMainHost('not a url')).toBeNull()
     expect(canonicalMainHost('')).toBeNull()
     expect(canonicalMainHost(undefined)).toBeNull()
+  })
+})
+
+describe('canonicalSiteScheme', () => {
+  test('returns the scheme of a parseable http(s) URL', () => {
+    expect(canonicalSiteScheme('https://example.com')).toBe('https:')
+    expect(canonicalSiteScheme('http://example.com:8443/path')).toBe('http:')
+  })
+  test('returns null for non-http(s), unparseable, or missing values', () => {
+    expect(canonicalSiteScheme('ftp://example.com')).toBeNull()
+    expect(canonicalSiteScheme('not a url')).toBeNull()
+    expect(canonicalSiteScheme('')).toBeNull()
+    expect(canonicalSiteScheme(undefined)).toBeNull()
   })
 })
 
