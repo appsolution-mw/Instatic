@@ -17,7 +17,7 @@ The published output has **no framework runtime**, **no client-side hydration of
 - Every node's props pass through `escapeProps` before `render()` (Constraint #211).
 - Server-side wrappers (`server/publish/publicRouter.ts` → `publicRenderer.ts` → `publishedHtmlPipeline.ts`) call `publishPage`, run plugin filters, and return the HTML in the visitor response.
 - Output is routed through a three-layer publishing pipeline: **Layer A** bakes pages to `uploads/published/current/<route>.html` at publish time (complete documents for fully-static pages, static shells with holes for dynamic pages, atomic two-slot symlink swap). **Layer B** memoises dynamic page renders in an in-memory LRU keyed by `(urlPath, canonicalQuery)` with per-entry version tracking; `canonicalQuery` is the output of `canonicalRenderQuery()` (in `loopPrefetch.ts`), which keeps only `loop_<nodeId>_page` pagination params — arbitrary junk params collapse to `''` so they never mint new cache slots; `bumpPublishVersion()` evicts lazily and version capture at render start discards results from mid-flight publishes. **Layer C** emits `<instatic-hole>` placeholders for nodes auto-classified as request-dependent; a ~1.1 KB `IntersectionObserver` runtime lazy-loads each fragment via `/_instatic/hole/<nodeId>?v=<publishVersion>&u=<page-url>` (plus `&locale=<code>` for a non-default-locale render).
-- On a multi-language site (`site.settings.localization`), Layer A bakes pages and rows **once per published locale** under `current/<basePath>/...` (the default locale unprefixed at the root), and `sitemap.xml` is baked once when `site.settings.siteUrl` is set. See [docs/features/localization.md](localization.md).
+- On a multi-language site (`site.settings.localization`), Layer A bakes pages and rows **once per published locale** under `current/<basePath>/...` (the default locale unprefixed at the root), and `sitemap.xml` is baked once (per domain locale, plus one root) when `site.settings.siteUrl` is set. A published secondary locale with a configured `domain` is served at that host's own root instead of its `basePath` prefix — the request's HOST is resolved to a locale before its path is, and `qualifiedPath = locale.basePath + innerPath` is what actually keys the Layer-A artefact read and the Layer-B cache entry (byte-identical to `url.pathname` for the default locale and every prefix locale). See [docs/features/localization.md](localization.md) → "Domain routing".
 - Auto-classification lives in `src/core/publisher/dynamicDetection.ts:findDynamicNodeIds` — one walker, four detection rules plus a loop body promotion step (Rule 3.5), used by `render.ts`'s empty-set static check (Layer A) and `renderNode`'s placeholder emission (Layer C). Authors don't toggle anything.
 
 ---
@@ -294,7 +294,7 @@ into the publish slot:
   [docs/features/localization.md](localization.md).
 - **CSS bundles** — `/_instatic/css/<bundle>-<hash>.css`, for every page. Locale-invariant — baked once, not per locale.
 - **Runtime JS** — `/_instatic/assets/<versionId>/…`, for every page. Locale-invariant.
-- **`sitemap.xml`** — baked once (not per locale) when `site.settings.siteUrl` is set, with per-locale `<xhtml:link>` hreflang alternates. Refreshed on a full publish only — an incremental single-row publish does not update it.
+- **`sitemap.xml`** — baked once as a ROOT document (main-host URLs: default + prefix locales) when `site.settings.siteUrl` is set, PLUS one `<basePath>/sitemap.xml` per published domain locale (that domain's own absolute URLs only). Every sitemap — root or per-domain — carries the full reciprocal `<xhtml:link>` hreflang set across all published locales. Served host-aware (`tryServeSitemap` reads the domain-locale file on that host, the root file otherwise). Refreshed on a full publish only — an incremental single-row publish does not update any sitemap.
 
 The visitor router serves all of these straight off disk (`readArtefact` /
 `readStaticAsset`) — no DB round-trip, no per-request rebuild. The slot is a
@@ -464,18 +464,32 @@ tryServePublicRoute (server/router.ts)
     │
     └─→ server/publish/publicRouter.ts:renderPublicResolution
           │
+          ├─→ resolveRequestLocale(url.pathname, locales, url.hostname)
+          │     host equals a published locale's `domain`? → that locale, path
+          │     unchanged; else strip a matched, published locale's path prefix;
+          │     else the default locale. Settings read via a DB-free `peek` of
+          │     the warm snapshot memo (server/publish/publishedSnapshotCache.ts).
+          │     qualifiedPath = locale.basePath + innerPath — byte-identical to
+          │     url.pathname for default/prefix requests; a domain-host request
+          │     maps /about → /fr/about, keying the SAME artefact/cache slot the
+          │     prefix form uses.
+          │
+          ├─→ domainLocaleForPrefixRequest: a domain locale reached at its
+          │     PREFIX path on the canonical main host (host of settings.siteUrl)
+          │     → 301 to <scheme>://<domain><innerPath>?<query>, never cached.
+          │
           ├─→ canonicalRenderQuery(url.searchParams) → canonicalQuery
           │     keeps only loop_<nodeId>_page params (sorted); everything else → ''
           │     e.g. ?utm=foo → '' (junk collapses);  ?loop_x_page=2 → '?loop_x_page=2'
           │
           ├─→ Layer A disk fast-path (only if canonicalQuery === ''):
-          │     readArtefact(uploadsDir, url.pathname)
+          │     readArtefact(uploadsDir, qualifiedPath)
           │     hit → stream HTML (~0.6–1.4 ms, no DB, no render, no filter)
           │     (URLs with only junk params hit Layer A just like bare URLs)
           │
           ├─→ Layer B peek (warm fast-path): a version-matched cached 200 for
-          │     (urlPath, canonicalQuery) is served immediately — zero DB work.
-          │     Safe because every route retraction (unpublish, soft-delete,
+          │     (qualifiedPath, canonicalQuery) is served immediately — zero DB
+          │     work. Safe because every route retraction (unpublish, soft-delete,
           │     table move) bumps publishVersion, evicting the whole cache.
           │
           ├─→ resolvePublicRoute(db, url) → page | row | redirect | not-found

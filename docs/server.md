@@ -15,7 +15,7 @@ The server is a single `Bun.serve` process that boots the DB, runs migrations, a
 - **DB:** one `DbClient` interface (`server/db/client.ts`) — tagged-template callable returning `{ rows, rowCount }`. Two adapters: `postgres.ts` (via `Bun.sql`) and `sqlite.ts` (via `bun:sqlite`). Selected by `DATABASE_URL`.
 - **Repositories** (`server/repositories/`) hold all SQL. Handlers never write SQL directly.
 - **Plugins:** `server/plugins/runtime.ts` activates installed plugins at boot. Server entrypoints run in per-plugin Bun workers that host QuickJS-WASM (`server/plugins/pluginWorker.ts`, `server/plugins/host/workerPool.ts`, `server/plugins/quickjs/vm.ts`); module packs use `server/plugins/modulePackVm.ts` for server-side evaluation.
-- **Published pages and content rows** are served by `tryServePublicRoute`, which delegates resolution + render to `server/publish/publicRouter.ts`. Resolution starts by stripping a matched, published locale prefix from the path (`resolveRequestLocale`, defaulting to the site's default locale) before any page/row lookup — see [docs/features/localization.md](features/localization.md). A warm Layer B cache entry is served before any DB work; on a miss the live render reads the published `SiteDocument` from `site_snapshots` (stored once per publish, referenced by `data_row_versions.site_snapshot_id`, memoised per publish version). `GET /sitemap.xml` (`tryServeSitemap`) serves a baked Layer A artefact. Uploads + admin SPA assets are served from disk by `tryServeUpload` and `tryServeStaticAsset`.
+- **Published pages and content rows** are served by `tryServePublicRoute`, which delegates resolution + render to `server/publish/publicRouter.ts`. Resolution is **host-aware, then path-aware**: the request host is checked first against every published secondary locale's configured `domain` (`matchDomainLocale`); on no match the path is checked against each locale's `basePath` prefix (`resolveRequestLocale`, defaulting to the site's default locale) — before any page/row lookup. A domain locale reached at its main-host prefix path 301s to its own domain (query preserved). See [docs/features/localization.md](features/localization.md) → "Domain routing". A warm Layer B cache entry is served before any DB work; on a miss the live render reads the published `SiteDocument` from `site_snapshots` (stored once per publish, referenced by `data_row_versions.site_snapshot_id`, memoised per publish version — the memo is warmed at boot and after every publish/retraction so a domain host is never served stale/wrong-locale content from a cold cache). `GET /sitemap.xml` (`tryServeSitemap`) serves a host-aware baked Layer A artefact — the root sitemap on the main host, a per-domain sitemap on a domain locale's host. Uploads + admin SPA assets are served from disk by `tryServeUpload` and `tryServeStaticAsset`.
 
 ---
 
@@ -493,22 +493,37 @@ Authors don't toggle anything. `src/core/publisher/dynamicDetection.ts:findDynam
                                 ↓
                   renderPublicResolution(db, url, uploadsDir)
                                 │
-                  resolveRequestLocale(pathname, locales)
-                  strips a matched, published locale prefix
+                  resolveRequestLocale(pathname, locales, url.hostname)
+                  host equals a published locale's `domain`? → that locale,
+                  path unchanged (short-circuits the prefix scan)
+                  else: strips a matched, published locale's path prefix
                   (falls back to the default locale otherwise)
+                                │
+                  qualifiedPath = locale.basePath + innerPath
+                  (keys BOTH the Layer-A read and the Layer-B cache entry —
+                   byte-identical to url.pathname for default/prefix requests;
+                   a domain-host request maps /about → /fr/about)
+                                │
+                  domain locale reached at its PREFIX path on the
+                  canonical main host (host of settings.siteUrl)?
+                  → 301 to <scheme>://<domain><innerPath>?<query>, uncached
                                 │
        ┌────────────────────────┼────────────────────────────┐
        ▼                        ▼                            ▼
   Layer A disk           resolvePublicRoute             (page contains holes)
-  readArtefact            page / row / redirect          /_instatic/hole/<id>?v=<ver>&u=<url>
-  (only if no ?           / not-found                    handled by
-  query string)                  │                       server/handlers/cms/hole.ts
-       │                  ┌──────┴───────┐                     │
-   hit → stream    redirect → 301  page/row → Layer B          ▼
-                                          getOrRender         render one node
-                                          (LRU + single-      cached in Layer B
-                                           flight + version)
+  readArtefact(           page / row / redirect          /_instatic/hole/<id>?v=<ver>&u=<url>
+  qualifiedPath)          / not-found                    handled by
+  (only if no ?                  │                       server/handlers/cms/hole.ts
+  query string)             ┌────┴─────────┐                   │
+       │                    ▼              ▼                   ▼
+   hit → stream       redirect → 301  page/row → Layer B  render one node
+                                       getOrRender(         cached in Layer B
+                                        {qualifiedPath,…})
+                                       (LRU + single-
+                                        flight + version)
 ```
+
+Settings for the host/path resolution above come from a DB-free `peek` of the memoised site snapshot (`peekLatestSnapshotForVersion`, `server/publish/publishedSnapshotCache.ts`), so a domain-host request that hits Layer A or a warm Layer B entry never touches the database. That memo is warmed with one DB read at boot (before `Bun.serve` starts), after every full publish, after every incremental row publish, and after every serialized version bump (unpublish, soft-delete, table move) — `warmLatestSnapshotMemo(db)`, wired to the bump paths via `registerPostBumpWarm` in `publishState.ts` (a direct import would close a `repositories/publish → publishedSnapshotCache` cycle). This closes the one window that would otherwise persist a stale locale resolution: a fully-static, all-Layer-A-hits site whose memo never gets warmed by an ordinary request.
 
 Server-side publishing helpers live in `server/publish/`:
 
@@ -529,12 +544,12 @@ Server-side publishing helpers live in `server/publish/`:
 | `mediaPresentation.ts`            | `<picture>` / `<img srcset>` materialization at publish time.       |
 | `mediaPrefetch.ts`, `loopPrefetch.ts` | Pre-warm caches needed by published pages.                      |
 | `runtime/packageServer.ts`        | Serve per-site `bun install` workspace under `/_instatic/runtime/cache/`. |
-| `localeRouting.ts`                | `resolveRequestLocale` — path-prefix locale resolution for the public router. |
-| `sitemap.ts`                      | `buildSitemapXml` — pure `sitemap.xml` builder (per-locale `<url>` entries + hreflang alternates), baked by `publishSite.ts` and served via `tryServeSitemap`. |
+| `localeRouting.ts`                | `resolveRequestLocale` — host-then-path-prefix locale resolution for the public router; `matchDomainLocale`, `parseCanonicalSite`, `domainLocaleForPrefixRequest` (canonical redirect). |
+| `sitemap.ts`                      | `buildSitemaps` — pure sitemap builder returning one root `Sitemap` plus one per domain locale (per-locale `<url>` entries + hreflang alternates), baked by `publishSite.ts` and served host-aware via `tryServeSitemap`. |
 
 Plus the hole endpoint at `server/handlers/cms/hole.ts` — registered in the router BEFORE `tryServePublicRoute` so `/_instatic/hole/*` requests never fall through to slug resolution.
 
-On a multi-language site (`site.settings.localization`), Layer A bakes pages and data-row routes once per published locale, and `GET /sitemap.xml` serves a per-locale sitemap when `site.settings.siteUrl` is configured. Full design: [docs/features/localization.md](features/localization.md).
+On a multi-language site (`site.settings.localization`), Layer A bakes pages and data-row routes once per published locale, and `GET /sitemap.xml` serves the root sitemap (or, on a domain locale's host, that locale's own `<basePath>/sitemap.xml`) when `site.settings.siteUrl` is configured. A published secondary locale can additionally carry a dedicated `domain` — the router resolves it by host before falling back to path-prefix matching, a main-host prefix request to a domain locale 301s to its own domain, and the public-form CSRF gate (`server/forms/handler.ts`) accepts an `Origin` on any configured, published locale domain without any `PUBLIC_ORIGIN` configuration. Full design: [docs/features/localization.md](features/localization.md) → "Domain routing".
 
 Published pages are HTML plus up to four hashed CSS bundles (`reset`, `framework`, `style`, `userStyles`). The ONLY first-party client script for ordinary static pages is the Layer C hole runtime, and it's injected ONLY on pages that contain at least one `<instatic-hole>`. Fully-static pages ship zero first-party JS from us. Plugins and modules can inject explicit frontend assets through the documented runtime channels.
 
