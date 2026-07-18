@@ -22,16 +22,29 @@
  * navigation, where a relative path is both correct and independent of a
  * configured `siteUrl`.
  *
- * The ONE exception is a locale served on its own `domain` (Phase-4 domain
- * routing): a visitor on `example.com` who picks the French locale must cross
- * to `example.fr`, so a relative path cannot express the switch. When the
- * caller threads a `siteUrl` (published render), a domain locale therefore gets
- * an ABSOLUTE `scheme://domain + path` href (scheme from `siteUrl`, NO
- * basePath — the domain serves at its root; see `localeOriginFor`). Callers
- * that CANNOT cross hosts safely — the editor preview and entry preview — pass
- * `siteUrl: undefined` on purpose, keeping every link prefix-relative and
- * dev-safe. The current-locale `<span>` is a non-link and is unaffected either
- * way.
+ * The exception is domain routing (Phase 4): locales served on their own
+ * `domain` live on a DIFFERENT host, so a relative path cannot express the
+ * switch in either direction. With a `siteUrl` threaded (published render),
+ * hrefs follow a host-crossing matrix keyed on the CURRENT render locale:
+ *
+ *   - target is a domain locale → ABSOLUTE `scheme://domain + path` (scheme
+ *     from `siteUrl`, NO basePath — the domain serves at its root; see
+ *     `localeOriginFor`). Always absolute: any non-domain host must cross to
+ *     it, and on its own host it is the current locale's non-link `<span>`.
+ *   - target is a prefix/default locale AND the CURRENT locale is a domain
+ *     locale → the render is ON the domain host, so a relative `/en/about`
+ *     would resolve against the wrong host (the router host-matches the
+ *     domain locale first → 404/wrong locale). The link back to the main host
+ *     must be ABSOLUTE: `siteUrl + basePath + path`.
+ *   - target and current locale are both on the main host → relative
+ *     `basePath + path`, byte-identical to prefix-only behavior.
+ *
+ * Without a `siteUrl` every href stays prefix-relative — that includes a
+ * current DOMAIN locale, which cannot arise on a properly served domain host
+ * anyway (domain hreflang/sitemap URLs are only emitted with a `siteUrl`);
+ * dev prefix serving keeps working. The editor preview and entry preview pass
+ * `siteUrl: undefined` on purpose for exactly this same-origin behavior. The
+ * current-locale `<span>` is a non-link and is unaffected throughout.
  */
 import type { Page, ResolvedLocale, RowLocalizations, SiteSettings } from '@core/page-tree'
 import {
@@ -88,14 +101,27 @@ function isHiddenIn(locale: ResolvedLocale, localizations: RowLocalizations | un
 }
 
 /**
- * The target's URL under `locale`. Prefix-relative (`basePath + …`) by default;
- * ABSOLUTE (`origin + …`, no basePath) for a domain locale when a `siteUrl` is
- * threaded — see the module docstring and `localeOriginFor`.
+ * The target's URL under `locale`, host-crossing-aware per the module
+ * docstring's matrix: absolute for a domain-locale target, absolute back to
+ * the main host when the CURRENT render locale is a domain locale, relative
+ * otherwise.
  */
-function localeHref(locale: ResolvedLocale, target: LocaleNavTarget, siteUrl: string | undefined): string {
-  // Domain locale with a siteUrl → its own origin at root; otherwise the
-  // relative prefix (`''` for the default locale, `/<prefix>` for a secondary).
-  const prefix = localeOriginFor(locale, siteUrl) ?? locale.basePath
+function localeHref(
+  locale: ResolvedLocale,
+  target: LocaleNavTarget,
+  siteUrl: string | undefined,
+  currentLocale: ResolvedLocale | undefined,
+): string {
+  // Domain-locale target → its own origin at root. Non-domain target rendered
+  // ON a domain host (current locale is a domain locale — which only happens
+  // with a parseable siteUrl) → absolute main-host base. Same-host otherwise →
+  // relative prefix ('' for the default locale, '/<prefix>' for a secondary).
+  const renderedOnDomainHost =
+    currentLocale !== undefined && siteUrl !== undefined && localeOriginFor(currentLocale, siteUrl) !== null
+  const mainHostBase = renderedOnDomainHost ? siteUrl.trim().replace(/\/+$/, '') : null
+  const prefix =
+    localeOriginFor(locale, siteUrl) ??
+    (mainHostBase !== null ? `${mainHostBase}${locale.basePath}` : locale.basePath)
   const root = `${prefix}/`
   switch (target.kind) {
     case 'page': {
@@ -122,10 +148,11 @@ function localeHref(locale: ResolvedLocale, target: LocaleNavTarget, siteUrl: st
  * `localeCode` is the locale of the render pass; `undefined` means the
  * default locale (mirroring `RenderConfig.localeCode`).
  *
- * `siteUrl` gates absolute domain-locale hrefs: pass `settings.siteUrl` from a
- * published render so a domain locale links across to its own host; pass
+ * `siteUrl` gates absolute host-crossing hrefs (domain-locale links AND the
+ * main-host back-links from a domain-locale render — see the module
+ * docstring's matrix): pass `settings.siteUrl` from a published render; pass
  * `undefined` from the editor/entry preview to keep every link prefix-relative
- * (dev-safe — see the module docstring).
+ * (dev-safe).
  */
 export function buildLocaleNav(input: {
   settings: SiteSettings
@@ -137,11 +164,14 @@ export function buildLocaleNav(input: {
   if (locales.length < 2) return undefined
 
   const currentCode = input.localeCode ?? (locales.find((l) => l.isDefault)?.code ?? locales[0]!.code)
+  // The current render locale drives the host-crossing decision in
+  // `localeHref`: rendering ON a domain host makes main-host links absolute.
+  const currentLocale = locales.find((l) => l.code === currentCode)
 
   const items: ResolvedLocaleNavItem[] = locales.map((locale) => ({
     code: locale.code,
     label: locale.label,
-    href: localeHref(locale, input.target, input.siteUrl),
+    href: localeHref(locale, input.target, input.siteUrl, currentLocale),
     isCurrent: locale.code === currentCode,
   }))
 

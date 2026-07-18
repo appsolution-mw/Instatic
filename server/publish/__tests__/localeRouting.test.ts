@@ -62,6 +62,19 @@ describe('resolveRequestLocale', () => {
     // pt domain is 'example.pt:8443' — the bare host 'example.pt' must NOT match.
     expect(resolveRequestLocale('/about', domainLocales, 'example.pt').locale).toBe(de)
   })
+  test('a domain configured on the DEFAULT locale is ignored (default lives at the siteUrl root)', () => {
+    // Serving default content at a side domain would be an uncanonicalized
+    // duplicate no hreflang/sitemap URL points at — the composers
+    // (localeOriginFor) ignore a default-locale domain, and so must routing.
+    const deWithDomain: ResolvedLocale = { ...de, domain: 'example.de' }
+    const withDefaultDomain = [deWithDomain, en, frDomain]
+    // The host matching the default's domain does NOT short-circuit: prefix
+    // scan still runs (en matches), and an unprefixed path stays default.
+    expect(resolveRequestLocale('/en/about', withDefaultDomain, 'example.de').locale).toBe(en)
+    expect(resolveRequestLocale('/about', withDefaultDomain, 'example.de')).toEqual({ locale: deWithDomain, innerPath: '/about' })
+    // A secondary domain locale still matches its own host as usual.
+    expect(resolveRequestLocale('/about', withDefaultDomain, 'example.fr').locale).toBe(frDomain)
+  })
 })
 
 describe('parseCanonicalSite', () => {

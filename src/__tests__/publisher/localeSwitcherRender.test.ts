@@ -293,6 +293,75 @@ describe('buildLocaleNav — domain locale hrefs (absolute vs prefix-relative)',
     expect(hrefs(nav)).toEqual({ en: '/about', de: '/de/about' })
   })
 
+  it('rendering ON the domain host → main-host links are ABSOLUTE back to siteUrl', () => {
+    // Current locale is the domain locale (render served from example.de): a
+    // relative /about would resolve against example.de, where the router
+    // host-matches de first → wrong locale. The en link must cross hosts.
+    const nav = buildLocaleNav({
+      settings: domainSettings,
+      localeCode: 'de',
+      target: { kind: 'page', page },
+      siteUrl: 'https://example.com',
+    })
+    expect(hrefs(nav)).toEqual({ en: 'https://example.com/about', de: 'https://example.de/about' })
+    expect(nav?.current).toBe('de')
+  })
+
+  it('domain-host render: main-host back-link trims trailing slashes off siteUrl and keeps the basePath of prefix locales', () => {
+    const threeLocales = settingsWith(localization([
+      { code: 'en', label: 'English' },
+      { code: 'de', label: 'Deutsch', domain: 'example.de' },
+      { code: 'fr', label: 'Français' },
+    ]))
+    const nav = buildLocaleNav({
+      settings: threeLocales,
+      localeCode: 'de',
+      target: { kind: 'page', page },
+      siteUrl: 'https://example.com/',
+    })
+    expect(hrefs(nav)).toEqual({
+      en: 'https://example.com/about',
+      de: 'https://example.de/about',
+      fr: 'https://example.com/fr/about',
+    })
+  })
+
+  it('domain-host render of a row target → absolute main-host row URLs', () => {
+    const nav = buildLocaleNav({
+      settings: domainSettings,
+      localeCode: 'de',
+      target: { kind: 'row', routeBase: '/posts', slug: 'hello' },
+      siteUrl: 'https://example.com',
+    })
+    expect(hrefs(nav)).toEqual({
+      en: 'https://example.com/posts/hello',
+      de: 'https://example.de/posts/hello',
+    })
+  })
+
+  it('domain-host render WITHOUT siteUrl falls back to relative (config cannot serve domains anyway)', () => {
+    // No siteUrl → localeOriginFor is null for every locale, so nothing is
+    // "on a domain host" and all hrefs stay prefix-relative (dev-safe).
+    const nav = buildLocaleNav({ settings: domainSettings, localeCode: 'de', target: { kind: 'page', page } })
+    expect(hrefs(nav)).toEqual({ en: '/about', de: '/de/about' })
+  })
+
+  it('renders the absolute main-host back-link in the switcher <a> on a domain-host render', () => {
+    const settings = domainSettings
+    const localeNav = buildLocaleNav({
+      settings,
+      localeCode: 'de',
+      target: { kind: 'page', page },
+      siteUrl: 'https://example.com',
+    })
+    const site = makeSite({ settings })
+    const walkedPage = localizePage(page, 'de', false)
+    const config: RenderConfig = { page: walkedPage, site, registry, breakpointId: undefined, localeCode: 'de', localeNav }
+    const html = renderNode('root', config, makeAccumulators())
+    expect(html).toContain('<a href="https://example.com/about" hreflang="en" lang="en">English</a>')
+    expect(html).toContain('<span aria-current="true" lang="de">Deutsch</span>')
+  })
+
   it('renders the absolute domain href in the switcher <a>, current <span> unaffected', () => {
     const settings = domainSettings
     const localeNav = buildLocaleNav({ settings, target: { kind: 'page', page }, siteUrl: 'https://example.com' })

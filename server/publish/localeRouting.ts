@@ -2,11 +2,12 @@
  * Host- and path-prefix → locale resolution for the public router.
  *
  * A request maps to a locale in one of two ways:
- *   1. Host/domain — when the request host equals a published locale's
- *      configured `domain`, that locale serves at the host root and the path is
- *      returned unchanged (there is no prefix to strip). This short-circuits the
- *      prefix scan, so a domain locale that ALSO carries a `/prefix` basePath is
- *      served by host, unqualified.
+ *   1. Host/domain — when the request host equals a published SECONDARY
+ *      locale's configured `domain`, that locale serves at the host root and the
+ *      path is returned unchanged (there is no prefix to strip). This
+ *      short-circuits the prefix scan, so a domain locale that ALSO carries a
+ *      `/prefix` basePath is served by host, unqualified. A `domain` on the
+ *      DEFAULT locale is ignored (see `matchDomainLocale`).
  *   2. Path prefix — the classic `/fr/about` form. The default locale (basePath
  *      '') never has a prefix and is the fallback when nothing else matches.
  *
@@ -25,13 +26,20 @@ function normalizeHost(host: string): string {
   return host.trim().toLowerCase().replace(/:.*$/, '')
 }
 
-/** A published locale whose configured `domain` equals the request host, or null. */
+/**
+ * A published SECONDARY locale whose configured `domain` equals the request
+ * host, or null. The default locale is skipped even when it carries a `domain`:
+ * it lives at the `siteUrl` root by definition, and the href composers
+ * (`localeOriginFor` in `@core/publisher`) ignore a default-locale domain for
+ * the same reason — serving it here would create an uncanonicalized duplicate
+ * of the main site that no hreflang/sitemap URL ever points at.
+ */
 function matchDomainLocale(host: string | undefined, locales: ResolvedLocale[]): ResolvedLocale | null {
   if (!host) return null
   const normalized = normalizeHost(host)
   if (normalized === '') return null
   for (const locale of locales) {
-    if (!locale.published || !locale.domain) continue
+    if (locale.isDefault || !locale.published || !locale.domain) continue
     if (locale.domain.trim().toLowerCase() === normalized) return locale
   }
   return null
