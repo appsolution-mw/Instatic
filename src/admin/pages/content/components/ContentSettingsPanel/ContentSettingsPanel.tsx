@@ -189,7 +189,14 @@ export function ContentSettingsPanel({
     ? [selectedAuthor, ...authors]
     : authors
   const translateAction = translateEntryActionFor(translationStatus)
-  const canEditSelectedEntry = Boolean(selectedEntry && canEditEntry)
+  // Permission to edit the entry at all — drives the translate button's
+  // visibility (the button must stay rendered, disabled + loader, while its
+  // own request runs).
+  const entryEditable = Boolean(selectedEntry && canEditEntry)
+  // Field-level editability additionally locks while a translation is in
+  // flight, so the landing patch cannot collide with in-progress typing —
+  // same guard the document canvas applies to the title/body editors.
+  const canEditSelectedEntry = entryEditable && !translateBusy
   const canMoveSelectedEntry = Boolean(selectedEntry && canMoveEntry)
   const canChangeStatus = Boolean(selectedEntry && (canEditEntry || canPublishEntry))
   const statusOptions = [
@@ -231,6 +238,11 @@ export function ContentSettingsPanel({
                 <Select
                   aria-label="Editing language"
                   value={activeLocale}
+                  // Locked while a translation is in flight: the returned
+                  // patch is applied locale-explicitly, but switching the
+                  // editing language mid-flight would leave the user staring
+                  // at a different locale than the one about to update.
+                  disabled={translateBusy}
                   onChange={(event) => onActiveLocaleChange(event.target.value)}
                   options={locales.map((locale) => ({
                     value: locale.code,
@@ -242,7 +254,7 @@ export function ContentSettingsPanel({
                     Editing a translation. Empty fields inherit the primary language.
                   </small>
                 )}
-                {isSecondaryLocale && translateAction && canEditSelectedEntry && (
+                {isSecondaryLocale && translateAction && entryEditable && (
                   <Button
                     variant="ghost"
                     size="sm"

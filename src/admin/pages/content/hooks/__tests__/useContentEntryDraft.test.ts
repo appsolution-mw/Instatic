@@ -318,12 +318,12 @@ describe('useContentEntryDraft per-locale editing', () => {
     expect(result.current.isPrimaryDirty).toBe(true)
   })
 
-  it('applyTranslationPatch merges the patch into the active secondary locale and marks the draft dirty', () => {
+  it('applyTranslationPatch merges the patch into the given locale and marks the draft dirty', () => {
     const entry = fakeRow({ title: 'Hello', slug: 'hello' })
     const { result } = renderDraft(entry, opts)
 
     act(() => result.current.setActiveLocale('de'))
-    act(() => result.current.applyTranslationPatch({ cells: { title: 'Hallo' }, sourceHash: 'stamped-hash' }))
+    act(() => result.current.applyTranslationPatch('de', { cells: { title: 'Hallo' }, sourceHash: 'stamped-hash' }))
 
     expect(result.current.title).toBe('Hallo')
     expect(result.current.isDirty).toBe(true)
@@ -331,14 +331,22 @@ describe('useContentEntryDraft per-locale editing', () => {
     expect(result.current.isPrimaryDirty).toBe(false)
   })
 
-  it('applyTranslationPatch is a no-op in primary mode (the action never shows there)', () => {
+  it('applyTranslationPatch is locale-explicit: lands in the requested locale even when primary is active', () => {
+    // The patch arrives asynchronously — if the user switched back to the
+    // primary language while the request was in flight, the translation must
+    // still land in the locale it was requested for, not be dropped.
     const entry = fakeRow({ title: 'Hello', slug: 'hello' })
     const { result } = renderDraft(entry, opts)
 
-    act(() => result.current.applyTranslationPatch({ cells: { title: 'Hallo' }, sourceHash: 'x' }))
+    act(() => result.current.applyTranslationPatch('de', { cells: { title: 'Hallo' }, sourceHash: 'x' }))
 
-    expect(result.current.isDirty).toBe(false)
+    // Primary view stays untouched…
     expect(result.current.title).toBe('Hello')
+    expect(result.current.isPrimaryDirty).toBe(false)
+    // …but the de overlay carries the translation (dirty → saved on next save).
+    expect(result.current.isDirty).toBe(true)
+    act(() => result.current.setActiveLocale('de'))
+    expect(result.current.title).toBe('Hallo')
   })
 
   it('an ordinary primary save omits localizations (untouched)', async () => {

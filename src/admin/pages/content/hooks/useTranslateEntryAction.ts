@@ -11,12 +11,14 @@
  * plain component state — so this hook takes the apply function as a
  * parameter (`applyPatch`) instead of reaching for a store action.
  * `translateEntryActionFor` below is a deliberate, tiny (5-line) duplicate of
- * `translatePageActionFor` rather than a shared import: the Site hook's
- * module also exports `useTranslatePageAction`, which pulls in
- * `@site/store/store` — importing anything from that file drags the Site
- * workspace's editor store into the Content route chunk (caught by
- * `bundle-size-budgets.test.ts`'s `ContentPage-` budget). Duplicating five
- * lines of pure status→label/mode logic is cheaper than that coupling.
+ * `translatePageActionFor` rather than a shared import — import-edge hygiene,
+ * not bundle size (the measured ContentPage chunk was the same either way;
+ * today's bundler tree-shakes the unused sibling export): the Site hook's
+ * module also exports `useTranslatePageAction`, which imports the Site
+ * workspace's Zustand store (`@site/store/store`). An import edge into that
+ * module couples the Content route to a different workspace's store file and
+ * leaves the chunk one refactor away from swallowing it. Five lines of pure
+ * status→label/mode logic is cheaper than that coupling.
  *
  * Save-first guard (P3-7 design decision — see the task report for the full
  * write-up): the translate endpoint reads the row's LAST-SAVED primary cells
@@ -29,9 +31,13 @@
  * `applyTranslationPatchToDraft` merge rule as any other locale edit.
  *
  * Only one translate call runs at a time per hook instance; a second call
- * while `busy` is a no-op. The in-flight request is aborted on unmount.
+ * while `busy` is a no-op. The in-flight request is aborted on unmount, and
+ * `cancel()` lets the caller abort it earlier — `ContentPage` calls it when
+ * the selected entry changes, because the patch targets the PREVIOUS entry's
+ * draft state and would otherwise merge into whichever entry is open when
+ * the response lands.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, isAbortError } from '@core/http'
 import { translateTarget, type TranslateMode } from '@core/persistence/cmsTranslate'
 import type { LocaleContentOverride, TranslationStatus } from '@core/page-tree'
@@ -63,8 +69,10 @@ export interface UseTranslateEntryAction {
    * Kick off the translate flow for `rowId` into `localeCode` (`localeLabel`
    * feeds toast copy). Refuses up front — with a toast, no request sent —
    * when `isPrimaryDirty` is true (see the module doc comment). `applyPatch`
-   * is called with the returned patch on success; it is never called when the
-   * endpoint reports nothing to translate or when the request fails.
+   * is called with the REQUESTED locale and the returned patch on success —
+   * locale-explicit so the apply target cannot drift if the active editing
+   * language changes mid-flight; it is never called when the endpoint
+   * reports nothing to translate or when the request fails.
    */
   translate: (
     rowId: string,
@@ -72,8 +80,14 @@ export interface UseTranslateEntryAction {
     localeLabel: string,
     mode: TranslateMode,
     isPrimaryDirty: boolean,
-    applyPatch: (patch: LocaleContentOverride) => void,
+    applyPatch: (locale: string, patch: LocaleContentOverride) => void,
   ) => void
+  /**
+   * Abort the in-flight request (no-op when idle). Aborts are silent — no
+   * toast, no patch application. See the module doc comment for when
+   * callers must do this.
+   */
+  cancel: () => void
 }
 
 export function useTranslateEntryAction(): UseTranslateEntryAction {
@@ -84,13 +98,20 @@ export function useTranslateEntryAction(): UseTranslateEntryAction {
     return () => controllerRef.current?.abort()
   }, [])
 
+  // Exception #1 (CLAUDE.md): referenced in ContentPage's entry-change
+  // useEffect dep array, so it needs a stable identity that
+  // react-hooks/exhaustive-deps can see.
+  const cancel = useCallback(() => {
+    controllerRef.current?.abort()
+  }, [])
+
   function translate(
     rowId: string,
     localeCode: string,
     localeLabel: string,
     mode: TranslateMode,
     isPrimaryDirty: boolean,
-    applyPatch: (patch: LocaleContentOverride) => void,
+    applyPatch: (locale: string, patch: LocaleContentOverride) => void,
   ): void {
     if (controllerRef.current) return // one in-flight translate at a time per hook instance
     if (isPrimaryDirty) {
@@ -120,7 +141,7 @@ export function useTranslateEntryAction(): UseTranslateEntryAction {
           })
           return
         }
-        applyPatch(result.patch)
+        applyPatch(localeCode, result.patch)
         const n = result.stats.translated
         pushToast({
           kind: 'success',
@@ -158,5 +179,5 @@ export function useTranslateEntryAction(): UseTranslateEntryAction {
       })
   }
 
-  return { busy, translate }
+  return { busy, translate, cancel }
 }

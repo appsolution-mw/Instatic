@@ -66,9 +66,11 @@ describe('useTranslateEntryAction', () => {
     expect(result.current.busy).toBe(true)
 
     await waitFor(() => expect(result.current.busy).toBe(false))
-    expect(applyPatch).toHaveBeenCalledWith(patch)
+    // Locale-explicit: applyPatch receives the REQUESTED locale so the apply
+    // target cannot drift if the active editing language changed mid-flight.
+    expect(applyPatch).toHaveBeenCalledWith('de', patch)
     // sourceHash reaches the caller's applyPatch exactly as returned by the endpoint.
-    expect((applyPatch.mock.calls[0]![0] as typeof patch).sourceHash).toBe('hash-1')
+    expect((applyPatch.mock.calls[0]![1] as typeof patch).sourceHash).toBe('hash-1')
     expect(toasts.at(-1)?.title).toBe('Translated 1 text')
   })
 
@@ -118,6 +120,35 @@ describe('useTranslateEntryAction', () => {
     expect(last?.title).toBe('AI is not configured')
     expect(last?.body).toContain('/admin/ai/defaults')
     expect(last?.durationMs).toBeNull()
+  })
+
+  it('cancel() aborts the in-flight request silently — no toast, no patch application', async () => {
+    // A fetch that never resolves on its own; rejects with AbortError when
+    // the request's signal aborts — mirrors real fetch cancellation.
+    spyOn(globalThis, 'fetch').mockImplementation(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('The operation was aborted.', 'AbortError')),
+          )
+        }),
+    )
+    const applyPatch = mock(() => {})
+    const { result } = renderHook(() => useTranslateEntryAction())
+    const toasts = collectToasts()
+
+    act(() => {
+      result.current.translate('row_1', 'de', 'Deutsch', 'missing', false, applyPatch)
+    })
+    expect(result.current.busy).toBe(true)
+
+    act(() => {
+      result.current.cancel()
+    })
+    await waitFor(() => expect(result.current.busy).toBe(false))
+
+    expect(applyPatch).not.toHaveBeenCalled()
+    expect(toasts).toHaveLength(0)
   })
 
   it('ignores a second call while a request is already in flight', async () => {

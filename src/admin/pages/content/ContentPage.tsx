@@ -140,7 +140,7 @@ export function ContentPage() {
   // "Translate entry" action (P3-7) — see useTranslateEntryAction's doc
   // comment for the save-first guard and why this hook takes `applyPatch`
   // as a parameter instead of reaching for a store action.
-  const { busy: translateBusy, translate: translateEntry } = useTranslateEntryAction()
+  const { busy: translateBusy, translate: translateEntry, cancel: cancelTranslate } = useTranslateEntryAction()
   const translateAction = translateEntryActionFor(draft.translationStatus)
   const activeLocaleLabel = draft.locales.find((l) => l.code === draft.activeLocale)?.label ?? draft.activeLocale
   const handleTranslateEntry = () => {
@@ -154,6 +154,13 @@ export function ContentPage() {
       draft.applyTranslationPatch,
     )
   }
+  // Abort an in-flight translate when the selected entry changes: the draft
+  // hook resets its localizations state to the NEW entry on switch, so a
+  // patch landing afterwards would merge the previous entry's translation
+  // into the wrong row. Aborts are silent (no toast, no apply).
+  useEffect(() => {
+    return () => cancelTranslate()
+  }, [cancelTranslate, workspace.selectedEntry?.id])
   // Keep content-scope MCP tools connected whenever this workspace is open.
   // The bridge is independent of whether the docked AI panel is visible.
   useContentToolBridge({
@@ -568,6 +575,7 @@ export function ContentPage() {
             body={draft.body}
             notchActions={notchActions}
             canEditEntry={canEditSelectedEntry}
+            translateBusy={translateBusy}
             canCreateEntry={canCreateEntries}
             focusTitleSignal={focusTitleSignal}
             focusBodySignal={focusBodySignal}

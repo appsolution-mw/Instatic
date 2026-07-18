@@ -233,4 +233,25 @@ describe('ContentSettingsPanel translate entry action (P3-7)', () => {
     const button = screen.getByText('Translate entry').closest('button')
     expect(button?.disabled).toBe(true)
   })
+
+  it('locks the editable fields and the language switcher while a translation is in flight', async () => {
+    // The landing patch must not collide with in-progress typing (review
+    // fix): all draft-bound inputs lock while busy, and the language Select
+    // locks so the user cannot switch the editing view mid-flight — but the
+    // translate button itself stays rendered (disabled, loader) so the busy
+    // state remains visible.
+    await renderPanel({
+      hasMultipleLocales: true,
+      locales: TWO_LOCALES,
+      activeLocale: 'de',
+      isSecondaryLocale: true,
+      translationStatus: 'missing',
+      translateBusy: true,
+    })
+
+    expect((screen.getByLabelText('Editing language') as HTMLSelectElement).disabled).toBe(true)
+    expect((screen.getByLabelText('Slug') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('Subtitle') as HTMLInputElement).readOnly).toBe(true)
+    expect(screen.getByText('Translate entry')).toBeTruthy()
+  })
 })

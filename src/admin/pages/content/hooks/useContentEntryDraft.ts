@@ -192,15 +192,19 @@ export function useContentEntryDraft({
 
   /**
    * Apply an AI-translation patch (P3-7) into the OPEN draft's localizations
-   * overlay for the active secondary locale — a no-op in primary mode (the
-   * "Translate entry" action never shows there). Merges via the same rule the
-   * field setters above prune through (`applyTranslationPatchToDraft`), so
-   * dirty-tracking (`localizationsDirty`) picks it up like any other locale
-   * edit and the user saves normally through `handleSaveDraft`.
+   * overlay for `locale`. Locale-EXPLICIT — mirrors the site editor's
+   * `applyLocaleOverridePatch(pageId, locale, patch)` — rather than reading
+   * the active locale at apply time: the patch lands asynchronously, and an
+   * active-locale apply would mis-route it (or silently drop it) if the
+   * editing language changed while the request was in flight. The overlay is
+   * keyed per locale, so applying into the REQUESTED locale is correct
+   * regardless of what is currently being viewed. Merges via the same rule
+   * the field setters above prune through (`applyTranslationPatchToDraft`),
+   * so dirty-tracking (`localizationsDirty`) picks it up like any other
+   * locale edit and the user saves normally through `handleSaveDraft`.
    */
-  const applyTranslationPatch = (patch: LocaleContentOverride) => {
-    if (!secondaryLocale) return
-    setLocalizations((l) => applyTranslationPatchToDraft(l, secondaryLocale, patch))
+  const applyTranslationPatch = (locale: string, patch: LocaleContentOverride) => {
+    setLocalizations((l) => applyTranslationPatchToDraft(l, locale, patch))
   }
 
   /* eslint-disable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps */
