@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import type { DbClient, DbResult } from '../../../server/db'
 import { handlePublicFormRequest } from '../../../server/forms/handler'
 import { handleServerRequest } from '../../../server/router'
@@ -9,9 +9,12 @@ import {
   verifyAndConsumePublicFormChallenge,
 } from '../../../server/forms/challenge'
 import { publicFormPerFormRateLimit, publicFormPerIpRateLimit } from '../../../server/forms/rateLimit'
-import { configurePublicOrigins, resetPublicOrigins, stampSocketIp } from '../../../server/auth/security'
+import { configurePublicOrigins, originAllowed, resetPublicOrigins, stampSocketIp } from '../../../server/auth/security'
+import { warmLatestSnapshotMemo } from '../../../server/publish/publishedSnapshotCache'
+import { resetPublishStateForTests } from '../../../server/publish/publishState'
 import { createFakeDb } from './dbTestFake'
 import type { PublishedPageSnapshot } from '../../../server/repositories/publish'
+import type { SiteSettings } from '@core/page-tree'
 
 function makeRequest(
   path: string,
@@ -80,6 +83,28 @@ function makeSnapshot(targetTableId = 'newsletter_submissions'): PublishedPageSn
       settingsVersion: 1,
     },
   } as PublishedPageSnapshot
+}
+
+/**
+ * A snapshot whose settings carry a published `fr` domain locale (`example.fr`)
+ * and an UNPUBLISHED `de` domain locale (`example.de`), with the canonical site
+ * on `https://cms.test`. Used by the locale-domain CSRF acceptance tests.
+ */
+function makeLocalizedSnapshot(settings: SiteSettings): PublishedPageSnapshot {
+  const base = makeSnapshot()
+  return { ...base, site: { ...base.site, settings } } as PublishedPageSnapshot
+}
+
+const LOCALE_SETTINGS: SiteSettings = {
+  siteUrl: 'https://cms.test',
+  localization: {
+    defaultLocale: 'en',
+    locales: [
+      { code: 'en', label: 'English', published: true, fallback: 'primary' },
+      { code: 'fr', label: 'Français', domain: 'example.fr', published: true, fallback: 'primary' },
+      { code: 'de', label: 'Deutsch', domain: 'example.de', published: false, fallback: 'primary' },
+    ],
+  },
 }
 
 interface FakeTableRow {
@@ -501,5 +526,92 @@ describe('public CMS-native form endpoint', () => {
 
     expect(submit?.status).toBe(404)
     expect(createdRows).toHaveLength(0)
+  })
+})
+
+describe('public form CSRF — configured locale domains', () => {
+  // Reset BEFORE each test too: the snapshot memo is version-keyed process
+  // state, and a snapshot another test warmed for the current version would
+  // otherwise make `warmLatestSnapshotMemo` a no-op that peeks the wrong site.
+  beforeEach(() => {
+    resetPublishStateForTests()
+  })
+  afterEach(() => {
+    resetPublicOrigins()
+    resetPublishStateForTests()
+  })
+
+  async function challengeFrom(origin: string, snapshot: PublishedPageSnapshot) {
+    resetPublicFormChallenges()
+    const { db } = makeDb({ snapshot })
+    // Warm the memo the origin check peeks (P4-2 warms it at boot/publish).
+    await warmLatestSnapshotMemo(db)
+    return handlePublicFormRequest(
+      makeRequest(
+        '/_instatic/form/challenge',
+        { formId: 'newsletter', pageId: 'page-home', pageToken: pageToken() },
+        origin,
+        '203.0.113.60',
+      ),
+      db,
+      new URL('http://cms.test/_instatic/form/challenge'),
+    )
+  }
+
+  it('accepts a challenge whose Origin is a published locale domain (scheme matches siteUrl)', async () => {
+    const response = await challengeFrom('https://example.fr', makeLocalizedSnapshot(LOCALE_SETTINGS))
+    expect(response?.status).toBe(200)
+  })
+
+  it('rejects an Origin on an UNPUBLISHED locale domain', async () => {
+    const response = await challengeFrom('https://example.de', makeLocalizedSnapshot(LOCALE_SETTINGS))
+    expect(response?.status).toBe(403)
+  })
+
+  it('rejects an Origin whose host is not a configured locale domain', async () => {
+    const response = await challengeFrom('https://other.fr', makeLocalizedSnapshot(LOCALE_SETTINGS))
+    expect(response?.status).toBe(403)
+  })
+
+  it('rejects a scheme mismatch (http Origin against an https siteUrl)', async () => {
+    const response = await challengeFrom('http://example.fr', makeLocalizedSnapshot(LOCALE_SETTINGS))
+    expect(response?.status).toBe(403)
+  })
+
+  it('accepts http OR https on the locale domain when siteUrl is unset (defensive path)', async () => {
+    const noSiteUrl: SiteSettings = { localization: LOCALE_SETTINGS.localization }
+    const overHttp = await challengeFrom('http://example.fr', makeLocalizedSnapshot(noSiteUrl))
+    expect(overHttp?.status).toBe(200)
+    const overHttps = await challengeFrom('https://example.fr', makeLocalizedSnapshot(noSiteUrl))
+    expect(overHttps?.status).toBe(200)
+  })
+
+  it('falls back to the env allowlist when the snapshot memo is cold', async () => {
+    resetPublicFormChallenges()
+    resetPublishStateForTests()
+    const { db } = makeDb({ snapshot: makeLocalizedSnapshot(LOCALE_SETTINGS) })
+    // Memo intentionally NOT warmed — a form 403 right after restart is the
+    // acceptable-and-transient behaviour P4-2's boot warm closes.
+    const response = await handlePublicFormRequest(
+      makeRequest(
+        '/_instatic/form/challenge',
+        { formId: 'newsletter', pageId: 'page-home', pageToken: pageToken() },
+        'https://example.fr',
+        '203.0.113.61',
+      ),
+      db,
+      new URL('http://cms.test/_instatic/form/challenge'),
+    )
+    expect(response?.status).toBe(403)
+  })
+
+  it('leaves the admin/AI origin gate untouched — a locale domain Origin is still rejected there', async () => {
+    const { db } = makeDb({ snapshot: makeLocalizedSnapshot(LOCALE_SETTINGS) })
+    await warmLatestSnapshotMemo(db)
+    const req = new Request('http://cms.test/_instatic/api/anything', { method: 'POST' })
+    req.headers.set('origin', 'https://example.fr')
+    // originAllowed never consults the published snapshot — locale domains
+    // never host the admin, so the CSRF gate for admin/AI stays env-only.
+    expect(originAllowed(req)).toBe(false)
   })
 })

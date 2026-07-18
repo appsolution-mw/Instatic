@@ -28,13 +28,17 @@ function normalizeHost(host: string): string {
 
 /**
  * A published SECONDARY locale whose configured `domain` equals the request
- * host, or null. The default locale is skipped even when it carries a `domain`:
+ * host, or null. Also the single source of truth for "is this host a locale
+ * domain the site actually serves?" — the public-form CSRF gate
+ * (`publicFormOriginAllowed`) reuses it so it accepts exactly the hosts this
+ * router serves as a domain locale, never a superset. The default locale is
+ * skipped even when it carries a `domain`:
  * it lives at the `siteUrl` root by definition, and the href composers
  * (`localeOriginFor` in `@core/publisher`) ignore a default-locale domain for
  * the same reason — serving it here would create an uncanonicalized duplicate
  * of the main site that no hreflang/sitemap URL ever points at.
  */
-function matchDomainLocale(host: string | undefined, locales: ResolvedLocale[]): ResolvedLocale | null {
+export function matchDomainLocale(host: string | undefined, locales: ResolvedLocale[]): ResolvedLocale | null {
   if (!host) return null
   const normalized = normalizeHost(host)
   if (normalized === '') return null
