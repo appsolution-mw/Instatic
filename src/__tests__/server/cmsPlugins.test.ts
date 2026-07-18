@@ -236,6 +236,11 @@ function makeFakeDb() {
     if (normalized.includes('update plugin_schedules')) {
       return { rows: [], rowCount: 0 }
     }
+    // The background bulk-translation scheduler also ticks during these tests;
+    // model its "running runs" probe as always-empty so it never throws.
+    if (normalized.includes('from translation_runs')) {
+      return { rows: [], rowCount: 0 }
+    }
     throw new Error(`Unhandled SQL: ${sql}`)
   }
 

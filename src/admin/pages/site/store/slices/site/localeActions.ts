@@ -2,10 +2,18 @@
  * Locale-override actions for the active secondary locale.
  *
  * These manage the page's `localizations[locale]` overlay directly (slug, SEO,
- * and per-node override reset), as opposed to `mutateNodeProps`, which
- * redirects translatable PROP writes into the same overlay. Every action is a
- * historic mutation (undoable, save-dirty tracked) and is a no-op unless a
- * secondary locale is active on a page document (`activeSecondaryLocale`).
+ * per-node override reset, and the AI-translation patch apply), as opposed to
+ * `mutateNodeProps`, which redirects translatable PROP writes into the same
+ * overlay. Every action is a historic mutation (undoable, save-dirty tracked).
+ *
+ * `resetNodeLocaleOverride` / `updateLocaleSlug` / `updateLocaleSeo` are no-ops
+ * unless a secondary locale is active on a page document
+ * (`activeSecondaryLocale`) — they write the ACTIVE locale's overlay.
+ * `applyLocaleOverridePatch` is the one exception: it takes `locale` as an
+ * explicit argument rather than reading it off `activeSecondaryLocale`, so it
+ * works regardless of which locale (if any) is currently being edited — the
+ * "Translate page" action can translate into a locale the user isn't even
+ * looking at.
  *
  * Pruning rule: an override object that carries no content — no slug, no cells,
  * no non-empty `tree`, no SEO key — is dropped entirely (its `sourceHash` alone
@@ -21,14 +29,14 @@
  * for pages that never carried a translation (omit → untouched).
  */
 
-import { normalizePageSlug } from '@core/page-tree'
+import { mergeLocaleOverridePatch, normalizePageSlug } from '@core/page-tree'
 import type { LocaleContentOverride, Page } from '@core/page-tree'
 import { activeSecondaryLocale, resolveActivePageId, stampLocaleSourceHash } from './localeGate'
 import type { SiteSlice, SiteSliceHelpers } from './types'
 
 type LocaleActions = Pick<
   SiteSlice,
-  'resetNodeLocaleOverride' | 'updateLocaleSlug' | 'updateLocaleSeo'
+  'resetNodeLocaleOverride' | 'updateLocaleSlug' | 'updateLocaleSeo' | 'applyLocaleOverridePatch'
 >
 
 /** True when an override carries no translatable content (only maybe a hash). */
@@ -138,6 +146,38 @@ export function createLocaleActions(helpers: SiteSliceHelpers): LocaleActions {
           // hash on creation so it derives status `current`, not `outdated`.
           stampLocaleSourceHash(page, entry)
         }
+        pruneLocaleOverride(page, locale)
+        return true
+      })
+    },
+
+    applyLocaleOverridePatch: (pageId, locale, patch) => {
+      // Inline-edit collision guard: the translate request is async, so a
+      // contentEditable session may have opened on a node/prop this patch is
+      // about to overwrite. That session's DOM buffer was seeded PRE-translate;
+      // its next onInput/blur would commit stale text right back over the fresh
+      // translation. Cancel the colliding session first (cancel semantics: its
+      // coalesced typing burst is undone, then the patch lands on the clean
+      // base) — with `activeInlineEdit` null, every late DOM event's
+      // `applyInlineEditValue`/`endInlineEdit` is a no-op (see inlineEditSlice).
+      // Per-node detection: node ids are globally unique, so a nodeId+prop hit
+      // in `patch.tree` IS the colliding session; non-colliding sessions on
+      // other nodes/props survive untouched.
+      const session = get().activeInlineEdit
+      if (session && patch.tree?.[session.nodeId]?.[session.prop] !== undefined) {
+        get().cancelInlineEdit()
+      }
+      mutateSite((site) => {
+        const page = site.pages.find((p) => p.id === pageId)
+        if (!page) return false
+        if (!page.localizations) page.localizations = {}
+        // Single merge rule shared with the server apply path — see
+        // `mergeLocaleOverridePatch`'s doc comment. The patch's `sourceHash` (the
+        // primary-copy hash AT TRANSLATION TIME) lands as-is; this action never
+        // re-derives it via `stampLocaleSourceHash`, unlike the slug/SEO actions
+        // above, which stamp the CURRENT hash on first content because they don't
+        // carry one of their own.
+        page.localizations[locale] = mergeLocaleOverridePatch(page.localizations[locale], patch)
         pruneLocaleOverride(page, locale)
         return true
       })

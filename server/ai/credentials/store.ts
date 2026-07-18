@@ -166,6 +166,29 @@ export async function readCredentialForUser(
 }
 
 /**
+ * Read a single credential by id, WITHOUT a `user_id` predicate. Reserved for
+ * site-wide server-side resolution where the caller is not necessarily the
+ * credential's owner — the per-scope AI defaults (`ai_defaults`) point at a
+ * credential id irrespective of who created it, so the one-shot structured
+ * call (`server/ai/structured/`) resolves it this way. Never expose the record
+ * across the HTTP boundary; project through `toCredentialView()` for that.
+ */
+export async function readCredentialById(
+  db: DbClient,
+  credentialId: string,
+): Promise<CredentialRecord | null> {
+  const { rows } = await db<CredentialRow>`
+    select id, user_id, provider_id, auth_mode, display_label,
+           ciphertext, iv, base_url, key_fingerprint,
+           created_at, updated_at, last_used_at
+    from ai_provider_credentials
+    where id = ${credentialId}
+    limit 1
+  `
+  return rows[0] ? rowToRecord(rows[0]) : null
+}
+
+/**
  * Decrypt a credential into a driver-callable `AiResolvedCredential`. The
  * returned object holds the plaintext key in memory for the duration of the
  * caller's frame — callers MUST scope it to a single driver invocation.

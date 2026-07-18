@@ -19,12 +19,13 @@ import {
   POST_TYPE_FIELD_TITLE,
 } from '@core/data/schemas'
 import { isTranslatableDataField } from '@core/data/fields'
-import type { ResolvedLocale, RowLocalizations } from '@core/page-tree'
-import { resolveSiteLocales } from '@core/page-tree'
+import type { LocaleContentOverride, ResolvedLocale, RowLocalizations, TranslationStatus } from '@core/page-tree'
+import { resolveSiteLocales, translationStatusForRow } from '@core/page-tree'
 import type { SiteSettings } from '@core/page-tree'
 import { slugFromTitle } from '@core/utils/slug'
 import { getErrorMessage } from '@core/utils/errorMessage'
 import {
+  applyTranslationPatchToDraft,
   localeCell,
   rowFieldTranslatable,
   setLocaleCell,
@@ -189,6 +190,23 @@ export function useContentEntryDraft({
     }
   }
 
+  /**
+   * Apply an AI-translation patch (P3-7) into the OPEN draft's localizations
+   * overlay for `locale`. Locale-EXPLICIT — mirrors the site editor's
+   * `applyLocaleOverridePatch(pageId, locale, patch)` — rather than reading
+   * the active locale at apply time: the patch lands asynchronously, and an
+   * active-locale apply would mis-route it (or silently drop it) if the
+   * editing language changed while the request was in flight. The overlay is
+   * keyed per locale, so applying into the REQUESTED locale is correct
+   * regardless of what is currently being viewed. Merges via the same rule
+   * the field setters above prune through (`applyTranslationPatchToDraft`),
+   * so dirty-tracking (`localizationsDirty`) picks it up like any other
+   * locale edit and the user saves normally through `handleSaveDraft`.
+   */
+  const applyTranslationPatch = (locale: string, patch: LocaleContentOverride) => {
+    setLocalizations((l) => applyTranslationPatchToDraft(l, locale, patch))
+  }
+
   /* eslint-disable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps */
   useLayoutEffect(() => {
     applySelectedEntry(selectedEntry)
@@ -216,7 +234,14 @@ export function useContentEntryDraft({
   // stringify comparison is exact — same approach as useDataRowDraft.
   const localizationsDirty = JSON.stringify(localizations) !== JSON.stringify(selectedEntry?.localizations ?? {})
 
-  const isDirty = (() => {
+  // PRIMARY-only dirty check (title/slug/SEO/media/body/custom cells) —
+  // deliberately excludes `localizationsDirty`. This backs the "Translate
+  // entry" action's guard (P3-7): the translate endpoint reads the row's
+  // LAST-SAVED primary cells, so an unsaved primary edit would translate
+  // stale copy. Unsaved localization edits are NOT part of that hazard — the
+  // translate patch is merged on top of them via `applyTranslationPatch`
+  // exactly like any other locale edit, so they don't need to block it.
+  const isPrimaryDirty = (() => {
     if (!selectedEntry) return false
     return title !== readTitleCell(selectedEntry.cells) ||
       slug !== readSlugCell(selectedEntry.cells) ||
@@ -224,9 +249,26 @@ export function useContentEntryDraft({
       seoDescription !== readSeoDescriptionCell(selectedEntry.cells) ||
       featuredMediaId !== readFeaturedMediaCell(selectedEntry.cells) ||
       body !== readBodyCell(selectedEntry.cells) ||
-      JSON.stringify(customCells) !== JSON.stringify(stripPostTypeBuiltInCells(selectedEntry.cells)) ||
-      localizationsDirty
+      JSON.stringify(customCells) !== JSON.stringify(stripPostTypeBuiltInCells(selectedEntry.cells))
   })()
+
+  const isDirty = isPrimaryDirty || localizationsDirty
+
+  // Translation status of the row against the active secondary locale — the
+  // row-level twin of `selectPageTranslationStatus`, computed from the
+  // PERSISTED entry (mirrors `ContentPage`'s entry-list badge) rather than the
+  // live draft, so it reads exactly like the list's own status chip. `null`
+  // in primary mode or with no entry selected — the same case that hides the
+  // "Translate entry" action.
+  const translationStatus: TranslationStatus | null = secondaryLocale && selectedEntry
+    ? translationStatusForRow(
+        selectedEntry.cells,
+        selectedEntry.slug,
+        selectedEntry.localizations,
+        secondaryLocale,
+        isTranslatableField,
+      )
+    : null
 
   const saveDraft = async (): Promise<DataRow | null> => {
     if (!selectedEntry) return null
@@ -335,6 +377,13 @@ export function useContentEntryDraft({
     isSecondaryLocale: secondaryLocale !== null,
     isTranslatableCustomField,
     isDirty,
+    // "Translate entry" action support (P3-7): status drives the button's
+    // label/mode, `isPrimaryDirty` backs its save-first guard, and
+    // `applyTranslationPatch` is the one coherent apply point for the
+    // returned patch.
+    translationStatus,
+    isPrimaryDirty,
+    applyTranslationPatch,
     saveMessage,
     setTitle,
     setSlug,

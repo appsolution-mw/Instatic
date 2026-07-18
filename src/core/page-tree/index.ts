@@ -31,7 +31,7 @@ export {
 export { SiteShellSchema } from './siteDocument'
 export {   parsePageTemplate } from './pageTemplate'
 export { LocaleConfigSchema, LocalizationSettingsSchema } from './siteSettings'
-export { LocaleContentOverrideSchema, RowLocalizationsSchema, parseRowLocalizations } from './localizations'
+export { LocaleContentOverrideSchema, RowLocalizationsSchema, parseRowLocalizations, mergeLocaleOverridePatch } from './localizations'
 
 // Types — derived from schemas. Schemas are the source of truth.
 export type { Breakpoint } from './breakpoint'
@@ -70,13 +70,23 @@ export { resolveSiteLocales, getDefaultLocaleCode, parseSiteSettings } from './s
 export { localizePage, localizedPageSlug, localizedRowSlug, localizedSeo, localizeCells, hasLocaleTranslation } from './localize'
 export {
   canonicalTranslatableJson,
+  collectTranslatableSurface,
   translatableSourceHash,
+  translatableSurfaceHash,
   canonicalTranslatableRowJson,
+  collectTranslatableRowSurface,
   translatableRowSourceHash,
+  translatableRowSurfaceHash,
   translationStatusFor,
   translationStatusForRow,
 } from './translationStatus'
-export type { TranslationStatus, IsTranslatableProp, IsTranslatableField } from './translationStatus'
+export type {
+  TranslationStatus,
+  IsTranslatableProp,
+  IsTranslatableField,
+  TranslatableSurface,
+  TranslatableRowSurface,
+} from './translationStatus'
 
 // Condition helpers
 export { conditionId, conditionLabel, makeConditionDef, parseConditions } from './condition'

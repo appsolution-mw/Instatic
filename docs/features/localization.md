@@ -18,8 +18,9 @@ Instatic renders one page tree per page — there is no per-locale copy of the t
 - Layer C hole fragments carry the requesting locale via `data-instatic-locale` → `&locale=` on the fetch URL; omitted entirely for the default locale (zero-diff invariant).
 - Editor translation UI is built: a canvas locale switcher, secondary-locale overlay rendering + write redirection, per-node override reset, a per-locale slug/SEO dialog, Site Explorer status badges (Site editor), and a per-entry locale editor with per-row status chips in the entry list (Content workspace). Structural edits (paste, componentize, whole-site import) and the AI agent's write tools are gated in translation mode, and the in-editor preview renders the localized page. See "Editor translation model" and "Admin UI".
 - Translation status is registry-free core: `isTranslatableProp` / `isTranslatableDataField` decide what translates; `translatableSourceHash` / `translatableRowSourceHash` stamp a primary-content fingerprint; `translationStatusFor` derives `missing` / `current` / `outdated`. Source of truth: `src/core/page-tree/translationStatus.ts`.
-- Admin UI: Settings → Languages (`src/admin/modals/Settings/sections/LanguagesSection.tsx`) manages `localization.locales`; Settings → General has the `siteUrl` field.
-- Not yet built: changing the default locale via UI, domain routing, AI-assisted translation. See "Roadmap".
+- **AI-assisted translation is built.** One structured model call (`runStructured`, `server/ai/structured/`) translates a page's or row's translatable surface in `missing` or `all` mode and returns a `LocaleContentOverride` patch (translated keys + `sourceHash` only) that merges via the shared `mergeLocaleOverridePatch` rule. Exposed through `POST /admin/api/cms/translate` (per-target, return or server apply) and a leader-locked bulk-run scheduler (`translation_runs` table, migration `022`) for whole-site background runs. UI entry points: the canvas `LocaleSwitcher` and `LocalizePageDialog` (Site editor), a "Translate entry" button (Content workspace), and per-locale bulk controls in Settings → Languages. See "AI-assisted translation".
+- Admin UI: Settings → Languages (`src/admin/modals/Settings/sections/LanguagesSection.tsx`) manages `localization.locales` and per-locale bulk translation; Settings → General has the `siteUrl` field.
+- Not yet built: changing the default locale via UI, domain routing, per-string translation diffing. See "Roadmap".
 
 ---
 
@@ -254,6 +255,89 @@ Registry-free, predicate-injected — `@core/page-tree` never imports `@core/mod
 - The hash is stamped into `override.sourceHash` the first time any write **creates** a locale entry — from tree-prop writes (`stampLocaleSourceHash` in `localeGate.ts`), slug/SEO writes (`updateLocaleSlug` / `updateLocaleSeo`), and Content-workspace cell writes — always from the primary surface with the **persisted** slug (`slugFromTitle(...)`, not the raw editor box). Stamping is idempotent (guards `sourceHash === undefined`), so a later slug-only edit never overwrites a tree-write hash.
 - `translationStatusFor(page, localeCode, isTranslatable)` → `missing` (no entry at all — `!hasLocaleTranslation`), `current` (`override.sourceHash === translatableSourceHash(...)`), else `outdated` (entry present but hash absent or stale → the primary copy changed since translation).
 
+---
+
+## AI-assisted translation
+
+One structured model call translates a page's or content row's translatable surface into a secondary locale and returns a mergeable override patch. The same engine backs three surfaces: the per-target endpoint, a background bulk runner, and the editor/Content-workspace "Translate" actions.
+
+### The one-shot call — `runStructured`
+
+`runStructured(db, { scope, tool, system?, user, signal?, actorUserId })` (`server/ai/structured/runStructured.ts`) is the primitive underneath translation (and any future content-scale AI feature that needs one schema-shaped answer, not a streaming agent turn). It is not part of the streaming chat runtime documented in [docs/features/agent.md](agent.md) — it shares only the driver adapters and SSE plumbing (`runSingleToolCall`, `server/ai/drivers/http/singleCall.ts`), not `runToolLoop`.
+
+Flow: resolve the scope's `ai_defaults` row → decrypt the credential → `driver.buildAdapter(...)` → drive the provider with the caller's TypeBox schema as the ONLY tool, forced via the provider's native `tool_choice` (`AiStreamRequest.forcedToolName`) → validate the tool call's arguments against the schema → **one corrective retry** on a validation miss (a plain user turn naming the errors) → cost via native cost (when the provider reports it, e.g. OpenRouter) or `resolveCostUsd` → `ai.translate.started` / `.completed` / `.failed` audit events (see [docs/features/audit-log.md](audit-log.md)).
+
+Typed errors, both mapped to HTTP by callers: `AiNotConfiguredError` (no `ai_defaults` row for the scope, or its credential vanished — status 400, message names the `/admin/ai/defaults` fix) and `AiStructuredCallError` (status 502, `reason: 'provider' | 'invalidOutput'` — the provider errored / returned no tool call, or the retry also failed validation).
+
+### The translation engine — `server/ai/translate/`
+
+`translatePage(db, { page, siteSettings, targetLocale, mode, signal?, actorUserId })` and `translateRow(db, { cells, slug, localizations, fields, siteSettings, targetLocale, mode, signal?, actorUserId })` (`engine.ts`) both:
+
+1. Collect the translatable surface via the shared collectors — `collectTranslatableSurface(page, predicate)` → `{ slug, title, nodes: { nodeId: { prop: string } } }`, `collectTranslatableRowSurface(cells, slug, predicate)` → `{ slug, cells: { fieldId: string } }` (`src/core/page-tree/translationStatus.ts`, re-exported from the `@core/page-tree` barrel). These are the same collectors `canonicalTranslatable*Json` (the status-hash functions) build on — one enumeration, never duplicated.
+2. Build a request inventory (`inventory.ts`), filtered by **mode**: `'all'` sends every translatable string; `'missing'` sends only strings without an existing override for the target locale (skipped strings are counted in `skippedExisting`, never re-sent). Each item gets an opaque id — `node:<nodeId>:<prop>`, `cell:<fieldId>`, `slug` — and a `targets: Map<id, WriteTarget>` records where its translation writes back; mapping is always an explicit lookup, never string parsing. The built-in `seoTitle` / `seoDescription` row cells keep their `cell:<fieldId>` id but their `WriteTarget` is `{ kind: 'seo', key }`, so the translation lands in `localizations[locale].seo.title` / `.description` where the Content UI and publisher read it — routing is a write-target concern only, the surface hash is unchanged.
+3. An **empty inventory short-circuits before any model call** (asserted in tests by checking `fetch` is never hit) — nothing to translate, no cost.
+4. Otherwise one `runStructured` call (scope `'site'` for pages, `'content'` for rows) forces a single `submit_translations` tool whose schema is a flat `{ items: [{ id, text }] }` (no dynamic keys — Anthropic-safe).
+5. The response maps back into a `LocaleContentOverride` **patch carrying only the keys it just translated**, plus `sourceHash` stamped from the row's/page's PRIMARY surface at translation time (`buildPatch` in `inventory.ts`). Unknown or duplicate response ids are dropped and counted; ids the model omitted are simply left untranslated; a translated slug that normalizes to empty is ignored. Nothing translated ⇒ `patch: null` (no `sourceHash`).
+
+The patch is a **partial overlay to be merged**, never a replacement — `mergeLocaleOverridePatch(existing, patch)` (`src/core/page-tree/localizations.ts`, exported from the barrel) is the single merge rule every writer uses: `cells`/`seo` shallow-merge per key, `tree` merges per nodeId **and per prop within a node** (so a `'missing'`-mode partial translation cannot drop an already-translated sibling prop), `slug`/`sourceHash` are replaced when the patch carries them, and any key the patch omits survives from `existing`. The server's `apply: 'server'` write path, the bulk runner, the Site editor's `applyLocaleOverridePatch` store action, and the Content workspace's `applyTranslationPatchToDraft` all call this one function — server and every editor surface can never disagree on what a patch does.
+
+**SEO** for **rows** is translated automatically: the `seoTitle` / `seoDescription` built-in post-type cells are ordinary translatable text fields, so they are always in the surface and inventory, and their write target is routed to `localizations[locale].seo.title` / `.description` (the slot the Content UI and publisher read — writing them into `.cells` would be invisible and waste tokens). **Pages** have no equivalent canonical primary-SEO source in the current data model, so page SEO is not translated. `title` is excluded from the inventory (part of the hash surface, no per-locale override slot).
+
+### `POST /admin/api/cms/translate` — per-target endpoint
+
+`server/handlers/cms/translate.ts`. Body: `{ target: { kind: 'page' | 'row', id }, locale, mode: 'missing' | 'all', apply: 'return' | 'server' }`. Response: `{ applied, patch, stats: { translated, skippedExisting, dropped }, costUsd }`.
+
+- **`apply: 'return'`** — the patch comes back in the response; nothing is written server-side. The caller (the editor) applies it through a store/draft action so the live workspace stays authoritative and the change is undoable.
+- **`apply: 'server'`** — the patch is merged and persisted immediately via `applyTranslationPatch` (`server/ai/translate/serverApply.ts`). The row is **re-read INSIDE the transaction** (never the caller's pre-call snapshot, which can be seconds/tens-of-seconds stale): the fresh `localizations[locale]` is merged with `mergeLocaleOverridePatch` and written through the SAME seq-stamped path the site-document save uses (`allocateSiteSeq` + `applyDataRowChangesInTx`, re-writing the **fresh** `cells`/`slug` unchanged — draft-only, publish state untouched). This preserves any concurrent primary or sibling-locale edit that landed during the model call instead of reverting it; if the fresh primary changed, the patch's pre-call `sourceHash` is now stale so status reads `'outdated'` (intended). A content row additionally fires `content.entry.updated` (empty changed-field list) so the Content workspace and plugins reconcile.
+- **Gating** — both required: the `ai.tools.write` capability (the AI-mutation floor, same as chat's write tools) AND a per-kind content-write cap — `page` needs `site.content.edit` / `site.structure.edit` (`PAGE_WRITE_CAPS`); `row` needs `content.edit.own` / `content.edit.any` / `content.manage` (`ROW_WRITE_CAPS`). A `kind: 'row'` target whose table is a structural system table (`pages`/`components`/`layouts` — system, non-`postType`) is rejected with 400, closing a kind-swap path where a row-only caller could otherwise reach a page.
+- **Locale validation** — `locale` must be a currently-configured **secondary** locale (`resolveSiteLocales`); the default locale and unconfigured codes are rejected with 400.
+- **Open-workspace guard** — `apply: 'server'` is rejected with **409 `code: 'workspace_open'`** when the ACTING user's matching editor bridge is open (`hasEditorBridge(user.id, scope)`, page → `'site'` scope, row → `'content'` scope; see [docs/features/mcp-connectors.md](mcp-connectors.md) for the bridge). This protects the acting user's own unsaved work; **other users' open workspaces remain a known hazard** until live-sync reconciliation lands — the same hazard every headless write (including bulk runs) shares.
+- **Errors** map to `{ error, code }`: `AiNotConfiguredError` → 400 `code: 'ai_not_configured'`; `AiStructuredCallError` → 502 `code: 'ai_provider'` / `'ai_invalidOutput'`. `runStructured` already emits the `ai.translate.*` audit events — the handler does not double-audit.
+
+### Bulk translation runs
+
+A "translate the whole site into locale X" background job. Storage: `translation_runs` (migration `022_translation_runs`, additive on both dialects — id, locale, mode, `status` CHECK in `running`/`completed`/`failed`/`cancelled`, `total`/`done`/`failed` counters, `error`, `created_by_user_id`, timestamps; a **partial unique index** `(locale) where status = 'running'` enforces one active run per locale at the DB layer). Repository: `server/repositories/translationRuns.ts`.
+
+**Scheduler** — `server/ai/translate/bulkRunner.ts`, started next to the publish scheduler in `server/plugins/runtime.ts`. Leader-locked via `withSchedulerLeaderLock` (`server/db/advisoryLock.ts`) with its own advisory key `448190273` (distinct from publish's `982410937` and plugins' `712830541`), ticking every 5s, translating up to 4 items per tick (each item is a full provider round-trip — the cap bounds one tick to a handful of sequential model calls).
+
+**Enumeration is status-derived — no persisted item list.** Every tick re-derives the pending set from live content: a non-template page or translatable-table row is pending iff its `translationStatusFor`/`translationStatusForRow` is not `'current'` AND its mode-filtered inventory has ≥1 string. A successful translate stamps `sourceHash`, flipping the item to `'current'` — the row's own localization state IS the cursor, restart/leader-handoff safe with zero extra persisted state. `total` is counted once at run creation (`countPendingTranslationItems`); `done` is derived every tick (self-correcting, monotonic).
+
+**Termination policy**: empty pending set ⇒ `completed`; `AiNotConfiguredError` on any item ⇒ fast-fail the whole run immediately (no point grinding a misconfigured provider); any other per-item error (a throw or a patch-less result) ⇒ record the first error and add the item to a **per-run in-memory skip set**. Each tick's batch draws only from **non-skipped** pending items, so a deterministically-failing head item can never starve the items behind it — every pending item is attempted exactly once per run. The run **fails only once every remaining pending item is in the skip set** (all attempted, none translatable) and an error was recorded, `failed` = the freshly re-enumerated remainder. This is the poison-batch fix: the previous stall check failed the whole run the instant the first batch (the stable enumeration head) all failed, so items 5+ were never attempted, deterministically on every restart. A completed run always clears a stale recorded error. The skip set is memory-only, pruned when a run stops running (so leader handoff / restart re-attempts every still-pending item once). Cancellation is honored between items (each re-reads the authoritative run status).
+
+**Endpoints** — `server/handlers/cms/translateRuns.ts`:
+
+| Endpoint | Gating | What it does |
+|---|---|---|
+| `POST /admin/api/cms/translate/runs` `{ locale, mode }` | `ai.tools.write` AND `PAGE_WRITE_CAPS` AND `ROW_WRITE_CAPS` (a run touches both surfaces) | Creates a `translation_runs` row (409 `code: 'run_in_progress'` if one is already `running` for the locale — checked both by a pre-check query and by the partial unique index catching a start-race, so it is never a 500). Zero pending items settles the run `completed` immediately. |
+| `GET /admin/api/cms/translate/runs?locale=` | `ai.tools.write` | Returns `{ latest, recent }` — the newest run and up to 10 recent runs for the locale. Callers poll this while `latest.status === 'running'`. |
+| `POST /admin/api/cms/translate/runs/:id/cancel` | Same as create | Sets the run's status so the next tick honors cancellation between items. |
+
+Bulk writes are headless by design — there is no acting session to guard, so the interactive endpoint's per-acting-user workspace guard doesn't apply here; other users' open workspaces are the same documented hazard.
+
+### Editor and Content-workspace UI actions
+
+| Surface | Entry point | Mode selection |
+|---|---|---|
+| Site editor canvas | `LocaleSwitcher` (`src/admin/pages/site/canvas/LocaleSwitcher.tsx`) — a "Translate to `<label>`" / "Re-translate to `<label>`" item below the locale rows, shown only for the currently **active** secondary locale | `translatePageActionFor(status)`: `missing` status → `mode: 'missing'`; `outdated`/`current` → `mode: 'all'` (full re-translate — there is no per-string "changed since translation" signal yet) |
+| Site editor dialog | `LocalizePageDialog` (`src/admin/shared/dialogs/LocalizePageDialog/`) — an optional secondary "Translate to `<label>`" button at the footer start, alongside the slug/SEO fields | Same `translatePageActionFor` mapping, shared with `LocaleSwitcher` via `useTranslatePageAction()` (`src/admin/pages/site/hooks/useTranslatePageAction.ts`) |
+| Content workspace | `ContentSettingsPanel`'s "Translate entry" / "Re-translate entry" button, shown when a secondary locale is selected and the entry is editable | `translateEntryActionFor(status)` — the same status→label/mode mapping, deliberately duplicated (not imported) in `useTranslateEntryAction.ts` to avoid an import edge from the Content route into the Site editor's Zustand store module |
+| Settings → Languages | `BulkTranslateControl` under each non-default `LocaleRow` — a mode `Select` ("Missing only" / "Re-translate all") plus a `Button` that toggles "Translate all content" / "Cancel" | Backed by `useBulkTranslateRun` (`src/admin/modals/Settings/sections/useBulkTranslateRun.ts`), polling `GET .../translate/runs` every 2s while a run is `running` |
+
+Both `useTranslatePageAction` and `useTranslateEntryAction` call the endpoint with `apply: 'return'` and apply the patch themselves — `useTranslatePageAction` through the Site editor store's `applyLocaleOverridePatch(pageId, locale, patch)` action (one undo step), `useTranslateEntryAction` through the Content workspace's `applyTranslationPatchToDraft(localizations, locale, patch)` (`src/admin/pages/content/hooks/rowLocaleDraft.ts`), which folds into the row's open `localizations` overlay so the ordinary dirty-tracking and save path pick it up unchanged. Both hooks run one request at a time, abort in-flight requests on unmount, and surface an `ai_not_configured` failure as a persistent error toast naming the `/admin/ai/defaults` fix (no in-app link — see the hooks' module docs for why: a Router-dependent link would force `<Router>` context onto every canvas/chrome test).
+
+Two collision guards protect against a translation landing mid-edit:
+
+- **Site canvas** — `applyLocaleOverridePatch` cancels (not commits) any open inline-edit session on a node/prop the incoming patch also touches, so a stale coalesced edit can never overwrite the fresh translation; non-colliding sessions on other nodes survive untouched.
+- **Content workspace** — `useTranslateEntryAction.translate` refuses up front (info toast, no request) when the draft has unsaved **primary** edits (`isPrimaryDirty`), since the endpoint reads the row's last-saved primary cells — unsaved secondary (localization) edits do NOT block it, since the merge overlays on top of them safely. While a request is in flight, `ContentSettingsPanel`/`ContentDocumentCanvas` lock the title, custom fields, and both Tiptap body editors (`translateBusy` feeds the same `editorEnabled` gate `canEditEntry` uses) so a keystroke can't race the patch; `applyTranslationPatch(locale, patch)` is locale- and entry-explicit so a mid-flight locale switch or entry switch can never misroute the patch, and `ContentPage` aborts the request on entry switch.
+
+### Known limitations of AI-assisted translation
+
+- **No per-string diff.** Re-translating an `outdated` or `current` page/row always uses `mode: 'all'` — the data model has no per-string "changed since last translation" signal, so a true partial re-translate isn't possible yet.
+- **Page SEO is not translated.** Row SEO (`seoTitle` / `seoDescription`) is translated automatically into `localizations[locale].seo`, but pages have no single canonical primary-SEO source in the current data model, so page SEO is skipped.
+- **Alt text and other media metadata are not translated.** The translatable surface is text-like node props and data-field cells only (see "Translation status core" → "What is translatable").
+- **Other users' open editor workspaces remain a headless-write hazard.** The interactive endpoint guards only the ACTING user's own workspace; a bulk run or another user's server-apply can still be overwritten by someone else's next save until live-sync reconciliation lands.
+- **One attempt per item per run.** The bulk runner attempts each pending item exactly once per run (a failure adds it to the run's in-memory skip set), so a transient failure is NOT retried within the same run — it is counted in `failed` at run end, and a later run (the item's status is still not `'current'`) picks it up. The skip set is memory-only, so a leader handoff / restart grants one fresh attempt.
+
 ## Editor translation model — Site editor canvas
 
 The Site editor's secondary-locale editing mode lives in the store's helpers seam (`src/admin/pages/site/store/slices/site/localeGate.ts`); the 11 tree-mutation actions stay locale-naive. Full store/canvas mechanics: [docs/editor.md](../editor.md) → "Secondary-locale editing". The user-facing behaviour:
@@ -300,6 +384,8 @@ Non-translatable fields (media, number, relation, select, …) and row-level ide
 
 **Per-entry translation status (list).** The Content Explorer's entry list shows a translation-status chip per row for the workspace's active secondary locale (`ContentExplorerPanel` receives `secondaryLocaleCode` / `secondaryLocaleLabel`, mirroring `useContentEntryDraft`'s locale selection). The status comes from `translationStatusForRow` (`src/core/page-tree/translationStatus.ts`) — the row-level twin of `translationStatusFor` — over each entry's own collection field set. Only `missing`/`outdated` render (a chip on every up-to-date entry is noise); the chip is `aria-hidden` and its sentence is folded into the row button's accessible name, mirroring the Site Explorer's `TranslationStatusChip` a11y pattern.
 
+**AI translation.** `ContentSettingsPanel` renders a "Translate entry" / "Re-translate entry" button next to the locale hint whenever a secondary locale is selected on an editable entry — see "AI-assisted translation" → "Editor and Content-workspace UI actions" for the full flow, the primary-dirty guard, and the in-flight field-locking behavior.
+
 ---
 
 ## Forbidden patterns
@@ -325,15 +411,15 @@ These are correct-by-design gaps, not bugs — content still renders, but the lo
 - **The switcher `<nav aria-label="Languages">` label is hardcoded English.** Not derived per-locale. Cosmetic; the links themselves are correct.
 - **Inherited rich-text/body shows blank in the Content workspace.** When a locale inherits a `richText`/body cell, the editor renders empty rather than overlaying the primary text as faint context (plain inputs do show the primary as a placeholder).
 - **The default locale cannot be changed in the UI.** `defaultLocale` is seeded once (`getDefaultLocaleCode`) and not re-editable through the Languages panel — changing it requires a direct settings-document edit. Carried from Phase 1.
+- **AI-assisted translation gaps.** See "AI-assisted translation" → "Known limitations of AI-assisted translation": no per-string diff (re-translate always covers the full surface), SEO/alt-text/media are not auto-translated, other users' open workspaces remain a headless-write hazard until live-sync, and the bulk runner has no per-item retry cap.
 
-## Roadmap (not built in this phase)
+## Roadmap (not built yet)
 
 Locale settings and the row override schema were deliberately shaped to not require breaking changes for these:
 
-- **Phase 3 — AI-assisted translation.** Populating `RowLocalizations` from the AI agent, using `sourceHash` for staleness detection (`translationStatusFor` already surfaces the `outdated` signal the agent would act on).
 - **Phase 4 — domain-per-locale routing.** `LocaleConfig.domain` is already stored and shown in the Languages UI, but the router only resolves locale by path prefix; host-based resolution is unimplemented.
 - **`<link rel="canonical">`.** Not emitted yet. Most relevant for `fallback: 'primary'` locales, where the primary content is served at the localized URL (duplicate content) — a per-page canonical would point search engines at the authoritative URL.
-- **Fast-follows** (see "Known limitations"): loop locale-threading, hole-fragment per-entry context, per-locale switcher label, inherited rich-text preview, and a default-locale-change UI.
+- **Fast-follows** (see "Known limitations"): loop locale-threading, hole-fragment per-entry context, per-locale switcher label, inherited rich-text preview, a default-locale-change UI, and the AI-assisted-translation gaps listed above.
 
 ---
 
@@ -342,13 +428,15 @@ Locale settings and the row override schema were deliberately shaped to not requ
 - [docs/features/publisher.md](publisher.md) — the page-tree-to-HTML pipeline localization renders through; per-locale bake + artefact layout
 - [docs/features/site-shell.md](site-shell.md) — `SiteSettings` shape (`localization`, `siteUrl` fields)
 - [docs/features/content-storage.md](content-storage.md) — `data_rows` / `data_row_versions`, where `localizations_json` is stored
-- [docs/server.md](../server.md) — the public router chain, `GET /sitemap.xml`
-- [docs/reference/database-dialects.md](../reference/database-dialects.md) — migration `021_row_localizations` rules
+- [docs/server.md](../server.md) — the public router chain, `GET /sitemap.xml`, the translate + translate-runs endpoints, the bulk-translation scheduler
+- [docs/features/agent.md](agent.md) — the streaming AI Agent runtime `runStructured` is a sibling primitive to, not part of
+- [docs/features/audit-log.md](audit-log.md) — `ai.translate.started/completed/failed` event shapes
+- [docs/reference/database-dialects.md](../reference/database-dialects.md) — migration `021_row_localizations` / `022_translation_runs` rules
 - Source-of-truth files:
   - `src/core/page-tree/siteSettings.ts` — `LocaleConfig`, `LocalizationSettings`, `resolveSiteLocales`, `getDefaultLocaleCode`
-  - `src/core/page-tree/localizations.ts` — `RowLocalizations`, `parseRowLocalizations`
+  - `src/core/page-tree/localizations.ts` — `RowLocalizations`, `parseRowLocalizations`, `mergeLocaleOverridePatch`
   - `src/core/page-tree/localize.ts` — the resolution engine
-  - `src/core/page-tree/translationStatus.ts` — `translatableSourceHash`, `translatableRowSourceHash`, `translationStatusFor`
+  - `src/core/page-tree/translationStatus.ts` — `translatableSourceHash`, `translatableRowSourceHash`, `translationStatusFor`, `collectTranslatableSurface`, `collectTranslatableRowSurface`
   - `src/core/module-engine/translatableProp.ts`, `src/core/data/fields.ts` — `isTranslatableProp` / `isTranslatableDataField`
   - `src/admin/pages/site/store/slices/site/localeGate.ts`, `localeActions.ts` — Site-editor secondary-locale gate + override actions
   - `src/admin/pages/site/canvas/LocaleSwitcher.tsx`, `src/admin/shared/dialogs/LocalizePageDialog/` — canvas switcher + per-locale slug/SEO dialog
@@ -360,6 +448,13 @@ Locale settings and the row override schema were deliberately shaped to not requ
   - `server/publish/sitemap.ts` — `buildSitemapXml`
   - `server/handlers/cms/hole.ts`, `server/publish/holeRuntime.ts` — locale-aware Layer C
   - `src/admin/modals/Settings/sections/LanguagesSection.tsx` — Languages settings UI
+  - `server/ai/structured/runStructured.ts`, `errors.ts` — the one-shot structured call primitive
+  - `server/ai/translate/{inventory,engine,target,serverApply,bulkRunner,index}.ts` — the translation engine, endpoint dispatch, and bulk scheduler
+  - `server/handlers/cms/translate.ts`, `translateRuns.ts` — the per-target and bulk-run endpoints
+  - `server/repositories/translationRuns.ts` — `translation_runs` CRUD
+  - `src/core/persistence/cmsTranslate.ts` — client wrapper for all four endpoints
+  - `src/admin/pages/site/hooks/useTranslatePageAction.ts`, `src/admin/pages/content/hooks/useTranslateEntryAction.ts`, `rowLocaleDraft.ts` — editor/Content-workspace translate flows
+  - `src/admin/modals/Settings/sections/useBulkTranslateRun.ts` — bulk-run polling hook
 - Gate tests:
   - `src/__tests__/architecture/migration-parity.test.ts`, `src/__tests__/architecture/db-json-column-naming.test.ts`
   - `src/core/page-tree/__tests__/localize.test.ts`, `src/core/page-tree/__tests__/siteSettings.localization.test.ts`
@@ -371,3 +466,10 @@ Locale settings and the row override schema were deliberately shaped to not requ
   - `src/__tests__/editor-store/localeEditing.test.ts`, `localeCanvasOverlay.test.ts`, `translationStatusBadge.test.ts`
   - `src/__tests__/ui/localizePageDialog.test.tsx`, `src/__tests__/dom-panel/layerNodeContextMenu.test.tsx`
   - `server/handlers/cms/data/__tests__/rows.localizations.test.ts`, `src/__tests__/server/siteDocumentSave.test.ts`
+  - `server/ai/structured/runStructured.test.ts`, `server/ai/translate/{inventory,engine}.test.ts`
+  - `src/core/page-tree/__tests__/mergeLocaleOverridePatch.test.ts`
+  - `server/handlers/cms/__tests__/translate.test.ts`, `translateRuns.test.ts`
+  - `server/repositories/__tests__/translation-runs-roundtrip.test.ts`, `src/__tests__/server/bulkTranslationRunner.test.ts`
+  - `src/__tests__/persistence/cmsTranslateClient.test.ts`, `src/__tests__/settings/settingsSections.test.tsx`
+  - `src/admin/pages/content/hooks/__tests__/{rowLocaleDraft,useContentEntryDraft,useTranslateEntryAction}.test.ts`
+  - `src/admin/pages/content/components/ContentSettingsPanel/ContentSettingsPanel.test.tsx`, `src/admin/pages/content/components/ContentDocumentCanvas/ContentDocumentCanvas.test.tsx`

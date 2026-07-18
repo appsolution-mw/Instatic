@@ -13,6 +13,7 @@ import type {
   DecorativeSiteExplorerSectionId,
   DynamicPropBinding,
   ExplorerPathChangePlan,
+  LocaleContentOverride,
   Page,
   PageNode,
   NodeTree,
@@ -270,6 +271,18 @@ export interface SiteSlice {
    * secondary-locale mode.
    */
   updateLocaleSeo: (pageId: string, patch: { title?: string; description?: string }) => void
+  /**
+   * Apply an AI-translation patch (from `POST /admin/api/cms/translate` with
+   * `apply: 'return'`) into `page.localizations[locale]` as ONE historic
+   * mutation (single undo step). Merges via the shared `mergeLocaleOverridePatch`
+   * rule — the patch wins per leaf, untouched keys survive — and lands the
+   * patch's `sourceHash` as-is (never re-stamped). Unlike the other locale
+   * actions, `locale` is explicit and NOT gated on `activeSecondaryLocale`.
+   * An active inline-edit session colliding with a node/prop in the patch is
+   * cancelled first, so its stale contentEditable buffer can never commit
+   * over the freshly applied translation.
+   */
+  applyLocaleOverridePatch: (pageId: string, locale: string, patch: LocaleContentOverride) => void
 
   // Breakpoint mutations
   addBreakpoint: (bp: Omit<Breakpoint, 'id'>) => Breakpoint

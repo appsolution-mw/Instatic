@@ -355,6 +355,11 @@ export function makeChatCompletionsAdapter(opts: {
           function: { name: t.name, description: t.description, parameters: t.inputSchema },
         }))
       }
+      // One-shot structured call: force the single tool. chat/completions takes
+      // a named-function `tool_choice`.
+      if (req.forcedToolName) {
+        body.tool_choice = { type: 'function', function: { name: req.forcedToolName } }
+      }
       return body
     },
     buildToolResultMessage(results: TurnToolResult[]): ChatTurn {

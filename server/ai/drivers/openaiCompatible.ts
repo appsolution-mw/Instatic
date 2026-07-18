@@ -19,7 +19,7 @@ import type {
   AiResolvedCredential,
   AiStreamRequest,
 } from './types'
-import { runToolLoop } from './http/toolLoop'
+import { runToolLoop, type ProviderAdapter } from './http/toolLoop'
 import { makeChatCompletionsAdapter, normalizeOpenAiBaseUrl } from './http/chatCompletions'
 
 const SUPPORTED_AUTH_MODES: AiAuthMode[] = ['baseUrl']
@@ -58,14 +58,15 @@ export const openaiCompatibleDriver: AiProvider = {
       }
       return
     }
-    yield* runToolLoop(
-      makeChatCompletionsAdapter({
-        baseUrl: req.credentials.baseUrl,
-        apiKey: req.credentials.apiKey,
-        label: 'Custom Provider',
-      }),
-      req,
-    )
+    yield* runToolLoop(this.buildAdapter(req.credentials), req)
+  },
+
+  buildAdapter(credentials: AiResolvedCredential): ProviderAdapter<unknown> {
+    return makeChatCompletionsAdapter({
+      baseUrl: credentials.baseUrl ?? '',
+      apiKey: credentials.apiKey,
+      label: 'Custom Provider',
+    })
   },
 }
 

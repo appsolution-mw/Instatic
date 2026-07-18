@@ -15,22 +15,38 @@
  * `updateSiteSettings({ localization: next })` — there is no per-field save,
  * every row control commits directly (Switch/Select on change, text inputs
  * on blur, matching the rest of the Settings modal's onBlur-commit pattern).
+ *
+ * Each non-default (secondary) locale row also renders `BulkTranslateControl`
+ * (P3-6): "Translate all content" — starts/cancels a background bulk
+ * translation run for that locale (`server/ai/translate/bulkRunner.ts` via
+ * `server/handlers/cms/translateRuns.ts`) and shows its live progress or
+ * last-run summary. That control's state/polling lives in
+ * `useBulkTranslateRun` — see that hook's doc comment for the lifecycle.
  */
 import { useState } from 'react'
 import { useSiteSettingsController } from '../useSiteSettingsController'
+import { useBulkTranslateRun } from './useBulkTranslateRun'
 import { getDefaultLocaleCode } from '@core/page-tree'
 import type { LocaleConfig, LocalizationSettings } from '@core/page-tree'
+import type { TranslateMode, TranslationRun } from '@core/persistence/cmsTranslate'
 import { Input } from '@ui/components/Input'
 import { Button } from '@ui/components/Button'
 import { Switch } from '@ui/components/Switch'
 import { Select } from '@ui/components/Select'
 import { SkeletonBlock } from '@ui/components/Skeleton'
 import { TrashSolidIcon } from 'pixel-art-icons/icons/trash-solid'
+import { SparklesSolidIcon } from 'pixel-art-icons/icons/sparkles-solid'
+import { LoaderIcon } from 'pixel-art-icons/icons/loader'
 import s from '../SettingsModal.module.css'
 
 const FALLBACK_OPTIONS = [
   { value: 'primary', label: 'Show primary content' },
   { value: 'hide', label: 'Hide untranslated pages' },
+]
+
+const BULK_MODE_OPTIONS = [
+  { value: 'missing', label: 'Missing only' },
+  { value: 'all', label: 'Re-translate all' },
 ]
 
 /** A single URL-safe path segment: letters, digits, hyphen, underscore. No slashes, dots, or whitespace. */
@@ -291,8 +307,85 @@ function LocaleRow({ locale, isDefault, validatePrefix, onUpdate, onRemove }: Lo
           </p>
         </div>
       </div>
+
+      {!isDefault && <BulkTranslateControl localeCode={locale.code} localeLabel={locale.label} />}
     </div>
   )
+}
+
+// ─── BulkTranslateControl ───────────────────────────────────────────────────
+
+interface BulkTranslateControlProps {
+  localeCode: string
+  localeLabel: string
+}
+
+/**
+ * "Translate all content" — starts/cancels a background bulk translation run
+ * for one secondary locale (P3-6) and shows its live progress or last-run
+ * summary. State/polling lives in `useBulkTranslateRun`; this component is
+ * purely presentational over that hook.
+ */
+function BulkTranslateControl({ localeCode, localeLabel }: BulkTranslateControlProps) {
+  const [mode, setMode] = useState<TranslateMode>('missing')
+  const { run, starting, cancelling, start, cancel } = useBulkTranslateRun(localeCode, localeLabel)
+  const isRunning = run?.status === 'running'
+
+  return (
+    <div className={s.localeBulkTranslate}>
+      <span className={s.label}>Bulk translation</span>
+      <div className={s.localeBulkTranslateRow}>
+        <Select
+          fieldSize="sm"
+          value={mode}
+          disabled={isRunning}
+          options={BULK_MODE_OPTIONS}
+          onChange={(e) => setMode(e.target.value as TranslateMode)}
+          aria-label={`Translation mode for ${localeLabel}`}
+        />
+        {isRunning ? (
+          <Button variant="secondary" size="sm" onClick={cancel} disabled={cancelling}>
+            {cancelling ? <LoaderIcon size={14} aria-hidden="true" /> : null}
+            Cancel
+          </Button>
+        ) : (
+          <Button variant="secondary" size="sm" onClick={() => start(mode)} disabled={starting}>
+            {starting ? <LoaderIcon size={14} aria-hidden="true" /> : <SparklesSolidIcon size={14} aria-hidden="true" />}
+            Translate all content
+          </Button>
+        )}
+      </div>
+
+      {isRunning && run && (
+        <p className={s.localeBulkProgress} role="status">
+          {run.done} of {run.total} translated{run.failed > 0 ? `, ${run.failed} failed` : ''}
+        </p>
+      )}
+
+      {!isRunning && run && (
+        <p
+          className={run.status === 'failed' ? s.localeBulkSummaryError : s.localeBulkSummary}
+          role={run.status === 'failed' ? 'alert' : 'status'}
+        >
+          {bulkRunSummary(run)}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** Human-readable last-run summary line for a terminal (non-running) run. */
+function bulkRunSummary(run: TranslationRun): string {
+  if (run.status === 'completed') {
+    return run.failed > 0
+      ? `Completed — ${run.done} translated, ${run.failed} failed.`
+      : `Completed — ${run.done} translated.`
+  }
+  if (run.status === 'failed') {
+    return `Translation failed: ${run.error ?? 'Unknown error'}`
+  }
+  // 'cancelled'
+  return `Cancelled — ${run.done} of ${run.total} translated before stopping.`
 }
 
 // ─── AddLocaleRow ───────────────────────────────────────────────────────────

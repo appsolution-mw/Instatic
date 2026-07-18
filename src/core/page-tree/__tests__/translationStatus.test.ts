@@ -3,9 +3,13 @@ import type { Page } from '../page'
 import type { PageNode } from '../pageNode'
 import {
   canonicalTranslatableJson,
+  collectTranslatableSurface,
   translatableSourceHash,
+  translatableSurfaceHash,
   canonicalTranslatableRowJson,
+  collectTranslatableRowSurface,
   translatableRowSourceHash,
+  translatableRowSurfaceHash,
   translationStatusFor,
   translationStatusForRow,
 } from '../translationStatus'
@@ -84,6 +88,58 @@ describe('canonicalTranslatableJson', () => {
     })
     expect(canonicalTranslatableJson(a, isTranslatable)).toBe(
       canonicalTranslatableJson(b, isTranslatable),
+    )
+  })
+})
+
+describe('collectTranslatableSurface', () => {
+  test('returns the same string/prop content the canonical JSON serializes', () => {
+    const page = makePage()
+    const surface = collectTranslatableSurface(page, isTranslatable)
+    expect(surface.slug).toBe('about')
+    expect(surface.title).toBe('About')
+    expect(surface.nodes.h1).toEqual({ text: 'Hello' })
+    expect(surface.nodes.btn).toEqual({ label: 'Go' })
+    expect(surface.nodes.root).toBeUndefined()
+  })
+
+  test('canonicalTranslatableJson is byte-identical to stringifying the collected surface', () => {
+    const page = makePage()
+    const surface = collectTranslatableSurface(page, isTranslatable)
+    // The canonical JSON is defined as the stable stringify of the collected
+    // surface — proves the hash builds ON the collector, never a parallel walk.
+    const parsedCanonical = JSON.parse(canonicalTranslatableJson(page, isTranslatable))
+    expect(parsedCanonical).toEqual({ nodes: surface.nodes, slug: surface.slug, title: surface.title })
+  })
+
+  test('translatableSurfaceHash of the collected surface equals translatableSourceHash', () => {
+    const page = makePage()
+    expect(translatableSurfaceHash(collectTranslatableSurface(page, isTranslatable))).toBe(
+      translatableSourceHash(page, isTranslatable),
+    )
+  })
+})
+
+describe('collectTranslatableRowSurface', () => {
+  const rowFields = new Set(['title', 'body'])
+  const isField = (fieldId: string): boolean => rowFields.has(fieldId)
+  const cells = { title: 'Hello', body: 'Body copy', rating: 4, featuredMedia: 'm1', slug: 'hello' }
+
+  test('returns only string-valued translatable cells + the slug', () => {
+    const surface = collectTranslatableRowSurface(cells, 'hello', isField)
+    expect(surface.slug).toBe('hello')
+    expect(surface.cells).toEqual({ title: 'Hello', body: 'Body copy' })
+  })
+
+  test('canonicalTranslatableRowJson is byte-identical to stringifying the collected surface', () => {
+    const surface = collectTranslatableRowSurface(cells, 'hello', isField)
+    const parsedCanonical = JSON.parse(canonicalTranslatableRowJson(cells, 'hello', isField))
+    expect(parsedCanonical).toEqual({ cells: surface.cells, slug: surface.slug })
+  })
+
+  test('translatableRowSurfaceHash of the collected surface equals translatableRowSourceHash', () => {
+    expect(translatableRowSurfaceHash(collectTranslatableRowSurface(cells, 'hello', isField))).toBe(
+      translatableRowSourceHash(cells, 'hello', isField),
     )
   })
 })

@@ -185,6 +185,12 @@ export function auditTitle(
       return `AI chat in ${aiScope} completed`
     case 'ai.chat.failed':
       return `AI chat in ${aiScope} failed`
+    case 'ai.translate.started':
+      return `AI translation in ${aiScope} started`
+    case 'ai.translate.completed':
+      return `AI translation in ${aiScope} completed`
+    case 'ai.translate.failed':
+      return `AI translation in ${aiScope} failed`
     case 'ai.mcp_connector.created':
       return `MCP connector was created`
     case 'ai.mcp_connector.revoked':

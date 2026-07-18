@@ -32,6 +32,16 @@ interface ContentDocumentCanvasProps {
   body: string
   notchActions: CanvasNotchAction[]
   canEditEntry: boolean
+  /**
+   * True while a "Translate entry" request is in flight (P3-7). Locks the
+   * title field and body editor (same `editorEnabled` gate as
+   * `canEditEntry`) so the landing patch cannot collide with in-progress
+   * typing — the Tiptap re-sync (`setContent`) would silently discard the
+   * user's un-committed keystrokes and caret. Same race class the site
+   * editor guards on the canvas (see `applyLocaleOverridePatch`'s
+   * inline-edit collision guard).
+   */
+  translateBusy?: boolean
   canCreateEntry: boolean
   /**
    * Bumped by the parent whenever the title field should be re-focused
@@ -70,6 +80,7 @@ export const ContentDocumentCanvas = forwardRef<TiptapBodyEditorHandle, ContentD
       body,
       notchActions,
       canEditEntry,
+      translateBusy = false,
       canCreateEntry,
       focusTitleSignal,
       focusBodySignal,
@@ -85,7 +96,9 @@ export const ContentDocumentCanvas = forwardRef<TiptapBodyEditorHandle, ContentD
 
     const titleFieldRef = useRef<HTMLTextAreaElement | null>(null)
     const bodyEnabled = selectedCollection ? dataTableHasField(selectedCollection, POST_TYPE_FIELD_BODY) : false
-    const editorEnabled = Boolean(selectedEntry && canEditEntry)
+    // `translateBusy` locks the editors exactly like a missing edit
+    // permission — see the prop's doc comment for the race it prevents.
+    const editorEnabled = Boolean(selectedEntry && canEditEntry) && !translateBusy
     const showInsertNotch = bodyEnabled && (editorEnabled || (!selectedEntry && canCreateEntry))
     const singularLabel = selectedCollection?.singularLabel.toLowerCase() ?? 'entry'
 

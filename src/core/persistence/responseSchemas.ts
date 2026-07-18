@@ -31,6 +31,7 @@
 import { Type, type Static } from '@sinclair/typebox'
 import { DataRowSchema } from '@core/data/schemas'
 import { FontEntrySchema } from '@core/fonts'
+import { LocaleContentOverrideSchema } from '@core/page-tree'
 import {
   PublishedPageRuntimeAssetsSchema,
   RuntimePackageImportmapSchema,
@@ -373,3 +374,59 @@ export const CmsPluginScheduleRunOutcomeEnvelopeSchema = Type.Object(
   },
   { additionalProperties: true },
 )
+
+// ---------------------------------------------------------------------------
+// cmsTranslate.ts — mirrors server/handlers/cms/translate.ts's
+// TranslateResponseSchema exactly; keep the two in lockstep.
+// ---------------------------------------------------------------------------
+
+export const CmsTranslateResponseSchema = Type.Object({
+  /** True only when server-apply mode actually wrote a non-null patch. */
+  applied: Type.Boolean(),
+  /** The patch for return mode (the caller applies it); null when nothing was translated. */
+  patch: Type.Union([LocaleContentOverrideSchema, Type.Null()]),
+  stats: Type.Object({
+    translated: Type.Number(),
+    skippedExisting: Type.Number(),
+    dropped: Type.Number(),
+  }),
+  costUsd: Type.Number(),
+})
+
+export type CmsTranslateResponse = Static<typeof CmsTranslateResponseSchema>
+
+// ---------------------------------------------------------------------------
+// cmsTranslate.ts (bulk runs) — mirrors server/handlers/cms/translateRuns.ts's
+// TranslationRunSchema / RunsListResponseSchema exactly; keep in lockstep.
+// ---------------------------------------------------------------------------
+
+export const TranslationRunSchema = Type.Object({
+  id: Type.String(),
+  locale: Type.String(),
+  mode: Type.Union([Type.Literal('missing'), Type.Literal('all')]),
+  status: Type.Union([
+    Type.Literal('running'),
+    Type.Literal('completed'),
+    Type.Literal('failed'),
+    Type.Literal('cancelled'),
+  ]),
+  total: Type.Number(),
+  done: Type.Number(),
+  failed: Type.Number(),
+  error: Type.Union([Type.String(), Type.Null()]),
+  createdByUserId: Type.Union([Type.String(), Type.Null()]),
+  createdAt: Type.String(),
+  updatedAt: Type.String(),
+  finishedAt: Type.Union([Type.String(), Type.Null()]),
+})
+
+export type TranslationRun = Static<typeof TranslationRunSchema>
+
+export const TranslationRunsListResponseSchema = Type.Object({
+  /** The most recent run for the locale (running or terminal), or null. */
+  latest: Type.Union([TranslationRunSchema, Type.Null()]),
+  /** Recent runs, newest first. */
+  recent: Type.Array(TranslationRunSchema),
+})
+
+export type TranslationRunsListResponse = Static<typeof TranslationRunsListResponseSchema>

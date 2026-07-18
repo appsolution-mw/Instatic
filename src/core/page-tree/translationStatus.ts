@@ -28,16 +28,27 @@ export type TranslationStatus = 'missing' | 'current' | 'outdated'
 export type IsTranslatableProp = (nodeType: string, propKey: string) => boolean
 
 /**
- * Stable, structure-independent JSON of the page's translatable surface:
- * `{ nodes: { [nodeId]: { [prop]: string } }, slug, title }`. Object keys are
- * emitted in sorted order so serialization never depends on insertion order.
- * Only string-valued translatable props are included; nodes that contribute no
- * translatable string are omitted entirely.
+ * The page's translatable surface in object form: the slug, title, and every
+ * string-valued translatable node prop keyed by `nodeId → { prop: string }`.
+ * Nodes that contribute no translatable string are omitted entirely.
+ *
+ * This is the shared enumerator both the canonical-JSON hash and the AI
+ * translation engine build on, so the "what is translatable" walk lives in ONE
+ * place. The hash stableStringifies this shape; the engine turns each entry into
+ * a request item. `title` is part of the hash surface (editing it marks
+ * translations outdated) but has no per-locale override slot, so the engine's
+ * inventory intentionally omits it.
  */
-export function canonicalTranslatableJson(
+export interface TranslatableSurface {
+  readonly slug: string
+  readonly title: string
+  readonly nodes: Record<string, Record<string, string>>
+}
+
+export function collectTranslatableSurface(
   page: Page,
   isTranslatable: IsTranslatableProp,
-): string {
+): TranslatableSurface {
   const nodes: Record<string, Record<string, string>> = {}
 
   for (const nodeId of Object.keys(page.nodes)) {
@@ -54,7 +65,25 @@ export function canonicalTranslatableJson(
     }
   }
 
-  return stableStringify({ nodes, slug: page.slug, title: page.title })
+  return { slug: page.slug, title: page.title, nodes }
+}
+
+/** Canonical stringification of a collected page surface — the ONE serializer both the JSON and hash entries share. */
+function canonicalSurfaceJson(surface: TranslatableSurface): string {
+  return stableStringify({ nodes: surface.nodes, slug: surface.slug, title: surface.title })
+}
+
+/**
+ * Stable, structure-independent JSON of the page's translatable surface:
+ * `{ nodes: { [nodeId]: { [prop]: string } }, slug, title }`. Object keys are
+ * emitted in sorted order so serialization never depends on insertion order.
+ * Built on `collectTranslatableSurface` so the enumeration is never duplicated.
+ */
+export function canonicalTranslatableJson(
+  page: Page,
+  isTranslatable: IsTranslatableProp,
+): string {
+  return canonicalSurfaceJson(collectTranslatableSurface(page, isTranslatable))
 }
 
 /**
@@ -76,6 +105,16 @@ function fnv1aHex(input: string): string {
 }
 
 /**
+ * FNV-1a 64-bit hash of an ALREADY-collected page surface, as 16 lowercase hex
+ * chars. For callers (the AI translation engine) that collected the surface for
+ * another purpose and must not enumerate it a second time. Byte-identical to
+ * `translatableSourceHash` — both go through `canonicalSurfaceJson`.
+ */
+export function translatableSurfaceHash(surface: TranslatableSurface): string {
+  return fnv1aHex(canonicalSurfaceJson(surface))
+}
+
+/**
  * FNV-1a 64-bit hash of the canonical translatable string, as 16 lowercase hex
  * chars.
  */
@@ -83,7 +122,7 @@ export function translatableSourceHash(
   page: Page,
   isTranslatable: IsTranslatableProp,
 ): string {
-  return fnv1aHex(canonicalTranslatableJson(page, isTranslatable))
+  return translatableSurfaceHash(collectTranslatableSurface(page, isTranslatable))
 }
 
 /** Predicate deciding whether a given data-table cell field holds translatable copy. */
@@ -106,6 +145,30 @@ export function canonicalTranslatableRowJson(
   slug: string,
   isTranslatableField: IsTranslatableField,
 ): string {
+  return canonicalRowSurfaceJson(collectTranslatableRowSurface(cells, slug, isTranslatableField))
+}
+
+/** Canonical stringification of a collected row surface — shared by the JSON and hash entries. */
+function canonicalRowSurfaceJson(surface: TranslatableRowSurface): string {
+  return stableStringify({ cells: surface.cells, slug: surface.slug })
+}
+
+/**
+ * A data row's translatable surface in object form: the slug plus every
+ * string-valued cell the predicate admits, keyed by `fieldId → string`. The
+ * row-level twin of `collectTranslatableSurface`, shared by the canonical hash
+ * and the AI translation engine so the enumeration lives in ONE place.
+ */
+export interface TranslatableRowSurface {
+  readonly slug: string
+  readonly cells: Record<string, string>
+}
+
+export function collectTranslatableRowSurface(
+  cells: Record<string, unknown>,
+  slug: string,
+  isTranslatableField: IsTranslatableField,
+): TranslatableRowSurface {
   const translatableCells: Record<string, string> = {}
   for (const fieldId of Object.keys(cells)) {
     const value = cells[fieldId]
@@ -113,7 +176,7 @@ export function canonicalTranslatableRowJson(
       translatableCells[fieldId] = value
     }
   }
-  return stableStringify({ cells: translatableCells, slug })
+  return { slug, cells: translatableCells }
 }
 
 /**
@@ -127,7 +190,15 @@ export function translatableRowSourceHash(
   slug: string,
   isTranslatableField: IsTranslatableField,
 ): string {
-  return fnv1aHex(canonicalTranslatableRowJson(cells, slug, isTranslatableField))
+  return translatableRowSurfaceHash(collectTranslatableRowSurface(cells, slug, isTranslatableField))
+}
+
+/**
+ * FNV-1a 64-bit hash of an ALREADY-collected row surface — the row twin of
+ * `translatableSurfaceHash`, byte-identical to `translatableRowSourceHash`.
+ */
+export function translatableRowSurfaceHash(surface: TranslatableRowSurface): string {
+  return fnv1aHex(canonicalRowSurfaceJson(surface))
 }
 
 /**

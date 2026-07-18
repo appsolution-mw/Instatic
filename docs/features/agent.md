@@ -73,11 +73,15 @@ server/ai/
 │   ├── openrouter.ts          — OpenRouter driver: direct POST /v1/responses (shared Responses path; live /models; native cost)
 │   ├── ollama.ts              — Ollama driver: POST /v1/chat/completions via shared chatCompletions adapter; live /api/tags catalogue
 │   └── openaiCompatible.ts    — Custom Provider driver: any /v1/chat/completions endpoint; live GET /v1/models catalogue
-└── runtime/
-    ├── runner.ts           — runChat(): drives a driver, emits stream events
-    ├── persister.ts        — ConversationsPersister: messages + usage to DB; writes contextTokens snapshot
-    ├── types.ts            — canonical AiStreamEvent / AiMessage / AiTool / ToolContext
-    └── transport.ts        — createBridge() / resolveBridgeToolResult()
+├── runtime/
+│   ├── runner.ts           — runChat(): drives a driver, emits stream events
+│   ├── persister.ts        — ConversationsPersister: messages + usage to DB; writes contextTokens snapshot
+│   ├── types.ts            — canonical AiStreamEvent / AiMessage / AiTool / ToolContext
+│   └── transport.ts        — createBridge() / resolveBridgeToolResult()
+└── structured/              — one-shot structured call primitive (NOT the streaming runtime above — see "One-shot structured calls")
+    ├── runStructured.ts    — runStructured(): forced-tool call, schema validation, one corrective retry
+    ├── errors.ts           — AiNotConfiguredError, AiStructuredCallError
+    └── index.ts            — barrel
 
 src/admin/ai/
 ├── ndjsonStream.ts         — shared validated NDJSON reader
@@ -357,6 +361,24 @@ The Audit tab (`src/admin/pages/ai/tabs/AuditTab.tsx`) consumes this endpoint. T
 Requires `ai.tools.write`. Calls `resolveBridgeToolResult(bridgeId, requestId, result, snapshot)` which (when a snapshot is present) refreshes `toolContextBase.snapshot` via the bridge's `onSnapshot`, then resolves the pending tool waiter inside the driver loop so streaming continues. If the bridge is gone (stream already closed), returns 404 and the result is silently dropped.
 
 `AiToolOutput` is the canonical result type shared by both sides of the bridge. Constructors: `aiToolOk(data?, images?)` and `aiToolError(message)` from `@core/ai`. The optional `images` channel carries base64 attachments (e.g. a `site_render_snapshot` PNG) that drivers forward as native image blocks or drop with a note — see "Heavy evidence" below.
+
+---
+
+## One-shot structured calls — `runStructured`
+
+`runStructured(db, { scope, tool, system?, user, signal?, actorUserId })` (`server/ai/structured/runStructured.ts`) is a sibling primitive to the streaming chat runtime above, not part of it — it answers content-scale features (currently AI-assisted translation; see [docs/features/localization.md](localization.md) → "AI-assisted translation") that need one schema-shaped answer from the model rather than a multi-turn agentic conversation.
+
+It reuses the driver adapters and SSE plumbing wholesale — `runSingleToolCall` (`server/ai/drivers/http/singleCall.ts`) drives exactly one provider round through the same `parseSseStream`, the same per-provider `TurnTranslator`, and the same `classifyHttpFailure` as one `runToolLoop` iteration, then stops after `translator.finish()`. There is no second SSE parser, no tool execution, no result feedback, and no multi-round continuation.
+
+Mechanics:
+- Resolves the scope's `ai_defaults` row → decrypts the credential → `driver.buildAdapter(...)`.
+- Forces the caller's TypeBox schema as the ONLY available tool via the provider's native `tool_choice` (`AiStreamRequest.forcedToolName`); the forcing instruction is also restated in the system prompt for providers that ignore `tool_choice`.
+- Validates the first tool call's arguments against the schema; **one corrective retry** (a plain user turn naming the validation errors) on a miss.
+- Cost: driver-native cost when the provider reports it (OpenRouter), else `resolveCostUsd` against the pricing catalogue — the same semantics `runtime/persister.ts` applies to streaming chat turns.
+- Emits `ai.translate.started` / `.completed` / `.failed` audit events (see [docs/features/audit-log.md](audit-log.md)).
+- Throws `AiNotConfiguredError` (no `ai_defaults` row / vanished credential — HTTP 400) or `AiStructuredCallError` (provider errored or validation failed twice — HTTP 502, `reason: 'provider' | 'invalidOutput'`); both typed so an HTTP handler can map them directly without a lookup table.
+
+There is no browser bridge in a structured call — its `bridge` is a throwing stub, since nothing it does ever reaches a browser-bridged tool.
 
 ---
 
@@ -794,6 +816,7 @@ unblocks deletion of the credential that had been protected by the default FK.
 ## Related
 
 - `docs/features/html-import.md` — the `importHtml` pipeline that `site_insert_html` and `site_replace_node_html` run through
+- `docs/features/localization.md` — AI-assisted translation, the primary consumer of `runStructured`
 - `docs/editor.md` — agent slice composition inside the editor store
 - `docs/server.md` — handler routing; `/admin/api/ai/` is matched before `/admin/api/cms/`
 - `docs/features/auth-and-access.md` — capability model (`ai.chat`, `ai.tools.write`)
@@ -832,6 +855,8 @@ unblocks deletion of the credential that had been protected by the default FK.
   - `server/ai/pricing/index.ts` — `resolveCostUsd`, `getModelCatalogue`, `computeCostUsd`
   - `server/ai/pricing/openrouterCatalogue.ts` — `fetchOpenRouterCatalogue`, `pricingKey`, `ModelCatalogue`
   - `server/ai/pricing/store.ts` — durable `ai_model_pricing` DB cache
+  - `server/ai/structured/runStructured.ts`, `errors.ts` — one-shot structured call primitive, `AiNotConfiguredError`/`AiStructuredCallError`
+  - `server/ai/drivers/http/singleCall.ts` — `runSingleToolCall()`, the single-round driver primitive `runStructured` and `runToolLoop` both build on
   - `server/ai/runtime/persister.ts` — `ConversationsPersister` interface + `createConversationsPersister()`
   - `server/ai/runtime/types.ts` — canonical `AiStreamEvent`, `AiMessage`, `AiTool`, `ToolContext` types
   - `server/ai/runtime/transport.ts` — `createBridge()` / `resolveBridgeToolResult()`
@@ -876,3 +901,4 @@ unblocks deletion of the credential that had been protected by the default FK.
   - `src/__tests__/architecture/ai-tools-typebox-only.test.ts`
   - `src/__tests__/architecture/ai-handlers-capability-gated.test.ts`
   - `src/__tests__/architecture/ai-driver-shared-helpers.test.ts`
+  - `server/ai/structured/runStructured.test.ts`

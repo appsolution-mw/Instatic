@@ -1082,4 +1082,40 @@ export const pgMigrations: Migration[] = [
       alter table data_row_versions add column localizations_json jsonb;
     `,
   },
+  {
+    // Bulk AI-translation runs: one row per "translate the whole site into
+    // locale X" job. The leader-locked scheduler (`server/ai/translate/
+    // bulkRunner.ts`) ticks `status = 'running'` rows, translating a bounded
+    // batch of pending items per tick and advancing done/failed. Draft-only —
+    // the run never touches publish state. Modeled on `plugin_schedule_runs`.
+    id: '022_translation_runs',
+    sql: `
+      create table if not exists translation_runs (
+        id text primary key,
+        locale text not null,
+        mode text not null,
+        status text not null,
+        total integer not null default 0,
+        done integer not null default 0,
+        failed integer not null default 0,
+        error text,
+        created_by_user_id text,
+        created_at timestamptz not null default current_timestamp,
+        updated_at timestamptz not null default current_timestamp,
+        finished_at timestamptz,
+        constraint translation_runs_status_check
+          check (status in ('running', 'completed', 'failed', 'cancelled'))
+      );
+
+      create index if not exists translation_runs_locale_created_idx
+        on translation_runs (locale, created_at);
+
+      create index if not exists translation_runs_status_idx
+        on translation_runs (status);
+
+      create unique index if not exists translation_runs_active_locale_idx
+        on translation_runs (locale)
+        where status = 'running';
+    `,
+  },
 ]

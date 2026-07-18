@@ -15,7 +15,9 @@
  *
  * Presentational: the store actions (`updateLocaleSlug` / `updateLocaleSeo`,
  * both gated on the active secondary locale) are wired by the caller through
- * `onSave`.
+ * `onSave`. The Translate action (P3-4) is presentational too — the caller
+ * resolves the status-derived label/mode via `translatePageActionFor` and
+ * wires `onTranslate`; omit `translateAction` to hide the button entirely.
  */
 
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
@@ -25,9 +27,12 @@ import {
   normalizePageSlug,
   pageSlugError,
 } from '@core/page-tree'
+import type { TranslatePageActionLabel } from '@site/hooks/useTranslatePageAction'
 import { Button } from '@ui/components/Button'
 import { Dialog } from '@ui/components/Dialog'
 import { Input, Textarea } from '@ui/components/Input'
+import { LoaderIcon } from 'pixel-art-icons/icons/loader'
+import { SparklesSolidIcon } from 'pixel-art-icons/icons/sparkles-solid'
 import dialogStyles from '../SiteCreateDialog/SiteCreateDialog.module.css'
 import styles from './LocalizePageDialog.module.css'
 
@@ -47,6 +52,10 @@ interface LocalizePageDialogProps {
   localeLabel: string
   onCancel: () => void
   onSave: (payload: LocalizePagePayload) => void
+  /** Omitted/`null` hides the Translate button (e.g. no page/locale to derive a status from). */
+  translateAction?: TranslatePageActionLabel | null
+  translating?: boolean
+  onTranslate?: () => void
 }
 
 const FORM_ID = 'localize-page-form'
@@ -58,6 +67,9 @@ export function LocalizePageDialog({
   localeLabel,
   onCancel,
   onSave,
+  translateAction = null,
+  translating = false,
+  onTranslate = () => {},
 }: LocalizePageDialogProps) {
   const override = page.localizations?.[localeCode]
   const [slug, setSlug] = useState(override?.slug ?? '')
@@ -101,6 +113,22 @@ export function LocalizePageDialog({
       initialFocusRef={slugInputRef}
       footer={
         <>
+          {translateAction && (
+            <div className={styles.footerStart}>
+              <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                onClick={onTranslate}
+                disabled={translating}
+              >
+                {translating
+                  ? <LoaderIcon size={14} aria-hidden="true" />
+                  : <SparklesSolidIcon size={14} aria-hidden="true" />}
+                {translateAction.label} to {localeLabel}
+              </Button>
+            </div>
+          )}
           <Button variant="secondary" size="sm" type="button" onClick={onCancel}>
             Cancel
           </Button>
