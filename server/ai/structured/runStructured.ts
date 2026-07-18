@@ -30,8 +30,16 @@ import { listDefaults } from '../defaults/store'
 import { readCredentialById, resolveCredentialForDriver } from '../credentials/store'
 import { resolveDriver } from '../drivers'
 import { resolveCostUsd } from '../pricing'
-import { createAuditEvent } from '../../repositories/audit'
+import { createAuditEvent, type AuditAction } from '../../repositories/audit'
 import { AiNotConfiguredError, AiStructuredCallError } from './errors'
+
+/**
+ * Audit-action base whose `.started` / `.completed` / `.failed` triple lives in
+ * the audit union — derived from the union itself so it can never name an action
+ * that isn't auditable. Today: `'ai.chat' | 'ai.translate'`.
+ */
+type StructuredAuditBase =
+  Extract<AuditAction, `${string}.started`> extends `${infer Base}.started` ? Base : never
 
 // ---------------------------------------------------------------------------
 // Public shapes
@@ -70,6 +78,13 @@ export interface RunStructuredOptions<S extends TSchema> {
   readonly signal?: AbortSignal
   /** Who initiated the call, for the audit trail. */
   readonly actorUserId: string
+  /**
+   * Audit-action base for this call's `.started` / `.completed` / `.failed`
+   * events. `runStructured` is a generic primitive, so callers name their own
+   * feature; defaults to `'ai.translate'` (the original, only caller) so
+   * existing callers are unchanged.
+   */
+  readonly auditAction?: StructuredAuditBase
 }
 
 // ---------------------------------------------------------------------------
@@ -95,6 +110,7 @@ export async function runStructured<S extends TSchema>(
   opts: RunStructuredOptions<S>,
 ): Promise<StructuredResult<Static<S>>> {
   const { scope, tool, actorUserId } = opts
+  const auditAction: StructuredAuditBase = opts.auditAction ?? 'ai.translate'
 
   const defaults = await listDefaults(db)
   const def = defaults.find((d) => d.scope === scope)
@@ -142,7 +158,7 @@ export async function runStructured<S extends TSchema>(
 
   await createAuditEvent(db, {
     actorUserId,
-    action: 'ai.translate.started',
+    action: `${auditAction}.started`,
     metadata: { scope, providerId: record.providerId, modelId: def.modelId, tool: tool.name },
   })
 
@@ -211,7 +227,7 @@ export async function runStructured<S extends TSchema>(
       `The model returned arguments that failed schema validation after one retry: ${lastValidationErrors}`
     await createAuditEvent(db, {
       actorUserId,
-      action: 'ai.translate.failed',
+      action: `${auditAction}.failed`,
       metadata: { scope, providerId: record.providerId, modelId: def.modelId, tool: tool.name, reason },
     })
     throw new AiStructuredCallError(reason, message)
@@ -221,7 +237,7 @@ export async function runStructured<S extends TSchema>(
 
   await createAuditEvent(db, {
     actorUserId,
-    action: 'ai.translate.completed',
+    action: `${auditAction}.completed`,
     metadata: {
       scope,
       providerId: record.providerId,
