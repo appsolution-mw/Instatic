@@ -22,6 +22,8 @@
  * gives every version-keyed memo one shared reset hook for tests.
  */
 
+import type { DbClient } from '../db/client'
+
 // ---------------------------------------------------------------------------
 // Publish version
 // ---------------------------------------------------------------------------
@@ -49,18 +51,45 @@ export function getPublishVersion(): number {
 }
 
 /**
- * Bump the publish version under the publish lock. The serialization matters
- * (ISS-038): a bare bump racing a publish's read-version → bake → bump window
- * would mis-stamp its baked hole shells as permanently stale. Call this from
- * every content mutation that retracts or moves a published route outside a
- * publish — unpublish, soft-delete, table move — so the render cache and the
- * versioned snapshot memos stop serving the retracted route.
+ * The post-bump re-warm hook. `publishedSnapshotCache.ts` registers its
+ * `warmLatestSnapshotMemo` here at module load — the same inversion as
+ * `registerVersionedCacheReset` below, and for the same reason: this
+ * state-leaf module is imported by repositories, so it must not import the
+ * snapshot cache (which depends on `repositories/publish` for its loader) —
+ * that edge closes a repository → cache → repository import cycle, gated by
+ * `no-circular-dependencies.test.ts`.
+ */
+type PostBumpWarm = (db: DbClient) => Promise<void>
+let postBumpWarm: PostBumpWarm | null = null
+
+/** Register the snapshot-memo re-warm run after every serialized bump. */
+export function registerPostBumpWarm(warm: PostBumpWarm): void {
+  postBumpWarm = warm
+}
+
+/**
+ * Bump the publish version under the publish lock, then re-warm the snapshot
+ * memo for the new version (via the hook registered by
+ * `publishedSnapshotCache.ts`). The serialization matters (ISS-038): a bare
+ * bump racing a publish's read-version → bake → bump window would mis-stamp
+ * its baked hole shells as permanently stale. Call this from every content
+ * mutation that retracts or moves a published route outside a publish —
+ * unpublish, soft-delete, table move — so the render cache and the versioned
+ * snapshot memos stop serving the retracted route.
+ *
+ * The re-warm closes the wrong-language window on fully-static sites: without
+ * it, a retraction would leave the snapshot memo cold and a domain-locale
+ * host would be served the default locale's artefacts until the next live
+ * render, publish, or restart. Threading `db` through this signature keeps
+ * the warm impossible to forget at future call sites; the warm itself is
+ * tolerant (never throws).
  *
  * NEVER call inside an open DB transaction: the publish lock may be held by a
  * publish that is itself queued behind the transaction chain (deadlock).
  */
-export function bumpPublishVersionSerialized(): Promise<void> {
-  return withPublishLock(async () => { bumpPublishVersion() })
+export async function bumpPublishVersionSerialized(db: DbClient): Promise<void> {
+  await withPublishLock(async () => { bumpPublishVersion() })
+  await postBumpWarm?.(db)
 }
 
 // ---------------------------------------------------------------------------

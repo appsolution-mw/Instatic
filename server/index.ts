@@ -10,6 +10,7 @@ await import('./richtextSanitizer')
 const { handleServerRequest } = await import('./router')
 const { activateInstalledServerPlugins } = await import('./plugins/runtime')
 const { mediaStorageRegistry } = await import('@core/plugins/mediaStorageRegistry')
+const { warmLatestSnapshotMemo } = await import('./publish/publishedSnapshotCache')
 
 const config = readServerConfig()
 configureTrustedProxyCidrs(config.trustedProxyCidrs)
@@ -29,6 +30,12 @@ await activateInstalledServerPlugins(db, config.uploadsDir)
 // AI runtime: start the nightly conversation-purge tick. Operators add
 // their own provider credentials via /admin/ai/providers on first install.
 startConversationPurgeTick(db)
+// Warm the published-snapshot memo before serving begins: the public router's
+// zero-DB Layer A/B fast paths read locale settings from a DB-free peek of
+// this memo, and on a fully-static site nothing else would ever warm it after
+// a restart — a domain-locale host would be served the default locale's
+// artefacts indefinitely. One DB read; tolerates an unpublished site (no-op).
+await warmLatestSnapshotMemo(db)
 
 /**
  * Build the CORS response headers for an incoming request.

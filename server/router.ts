@@ -4,7 +4,8 @@ import { handleCmsRequest } from './handlers/cms'
 import type { DbClient } from './db/client'
 import { renderNotFoundResponse, renderPublicResolution } from './publish/publicRouter'
 import { readStaticAsset } from './publish/staticArtefact'
-import { getLatestSnapshotForVersion } from './publish/publishedSnapshotCache'
+import { getLatestSnapshotForVersion, peekLatestSnapshotForVersion } from './publish/publishedSnapshotCache'
+import { resolveRequestLocale } from './publish/localeRouting'
 import { getPublishVersion, registerVersionedCacheReset } from './publish/publishState'
 import { prefetchMediaAssets } from './publish/mediaPrefetch'
 import { getSetupStatusCached } from './repositories/setup'
@@ -18,6 +19,7 @@ import { jsonResponse } from './http'
 import { binaryResponse, toArrayBuffer } from './binary'
 import { hardenUploadResponse, serveAdminApp, serveStaticFile } from './static'
 import { registry } from '@core/module-engine'
+import { DEFAULT_SITE_SETTINGS, resolveSiteLocales } from '@core/page-tree'
 import type { CssBundleFile, SiteCssBundleId } from '@core/publisher'
 import { buildPublishedSiteCssBundle } from './publish/siteCssBundle'
 import { mediaStorageRegistry } from '@core/plugins/mediaStorageRegistry'
@@ -349,22 +351,39 @@ async function tryServeMediaRedirect(
 }
 
 /**
- * Serve the sitemap baked to disk by the full publish (`buildSitemapXml` in
+ * Serve the sitemaps baked to disk by the full publish (`buildSitemaps` in
  * `server/publish/sitemap.ts`, written via `writeStaticAsset` under
  * `publishSite.ts`). Reads through the same `current` slot symlink as every
- * other Layer A artefact. 404s when no site has ever published with
- * `settings.siteUrl` set — the bake is opt-in, not unconditional. Note: an
- * INCREMENTAL row publish does not refresh this file; it only refreshes on
- * the next full publish (see the sitemap bake comment in `publishSite.ts`).
+ * other Layer A artefact.
+ *
+ * Host-aware: a request arriving on a published DOMAIN locale's host reads that
+ * locale's own sitemap (baked at `<basePath>/sitemap.xml`, e.g.
+ * `current/fr/sitemap.xml`, listing only that domain's URLs); every other host
+ * (the canonical main host, dev, unknown) reads the root `/sitemap.xml`. Host →
+ * locale resolution reuses the public router's DB-FREE snapshot memo `peek` — a
+ * cold memo yields the single-locale default (`basePath ''`), which resolves to
+ * the root sitemap gracefully, so no per-request DB query ever runs here.
+ *
+ * 404s when no site has ever published with `settings.siteUrl` set — the bake
+ * is opt-in, not unconditional. Note: an INCREMENTAL row publish does not
+ * refresh these files; they only refresh on the next full publish (see the
+ * sitemap bake comment in `publishSite.ts`).
  */
 async function tryServeSitemap(
   req: Request,
   runtime: ServerRuntime,
-  _url: URL,
+  url: URL,
   pathname: string,
 ): Promise<Response | null> {
   if (req.method !== 'GET' || pathname !== '/sitemap.xml') return null
-  const bytes = runtime.uploadsDir ? await readStaticAsset(runtime.uploadsDir, pathname) : null
+  if (!runtime.uploadsDir) return new Response('Not found', { status: 404 })
+
+  const peeked = peekLatestSnapshotForVersion(getPublishVersion())
+  const locales = resolveSiteLocales(peeked?.site.settings ?? DEFAULT_SITE_SETTINGS)
+  const { locale } = resolveRequestLocale(pathname, locales, url.hostname)
+  const assetPath = locale.basePath ? `${locale.basePath}/sitemap.xml` : '/sitemap.xml'
+
+  const bytes = await readStaticAsset(runtime.uploadsDir, assetPath)
   if (!bytes) return new Response('Not found', { status: 404 })
   return binaryResponse(bytes, { headers: { 'content-type': 'application/xml; charset=utf-8' } })
 }

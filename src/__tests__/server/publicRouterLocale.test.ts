@@ -71,7 +71,7 @@ interface FixtureRow {
  *
  * `enFallback` governs the untranslated page/row policy for `en`.
  */
-function makeLocaleSnapshot(enFallback: 'primary' | 'hide', siteUrl?: string): PublishedPageSnapshot {
+function makeLocaleSnapshot(enFallback: 'primary' | 'hide', siteUrl?: string, enDomain?: string): PublishedPageSnapshot {
   const pageAbout = textPage({
     id: 'page_about',
     slug: 'ueber-uns',
@@ -100,7 +100,7 @@ function makeLocaleSnapshot(enFallback: 'primary' | 'hide', siteUrl?: string): P
       defaultLocale: 'de',
       locales: [
         { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
-        { code: 'en', label: 'English', pathPrefix: 'en', published: true, fallback: enFallback },
+        { code: 'en', label: 'English', pathPrefix: 'en', published: true, fallback: enFallback, ...(enDomain ? { domain: enDomain } : {}) },
       ],
     },
   }
@@ -303,6 +303,19 @@ describe('locale-aware public route resolution — pages', () => {
     const html = await res!.text()
     expect(html).toContain('<link rel="alternate" hreflang="de" href="https://example.com/ueber-uns">')
     expect(html).toContain('<link rel="alternate" hreflang="en" href="https://example.com/en/about">')
+    expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/ueber-uns">')
+  })
+
+  it('mixed domain+prefix config: the domain locale alternate is an absolute domain URL; x-default stays on the domain-free default host', async () => {
+    // The `en` secondary carries a `domain` (example.co.uk) → its hreflang
+    // alternate serves at that domain root (no `/en` prefix). The default `de`
+    // locale is domain-free, so its own alternate + x-default stay on the main
+    // siteUrl host. Serving still works via the dev prefix path.
+    const { db } = makeLocaleDb(makeLocaleSnapshot('primary', 'https://example.com', 'example.co.uk'))
+    const res = await renderPublicResolution(db, new URL('http://localhost/en/about'))
+    const html = await res!.text()
+    expect(html).toContain('<link rel="alternate" hreflang="de" href="https://example.com/ueber-uns">')
+    expect(html).toContain('<link rel="alternate" hreflang="en" href="https://example.co.uk/about">')
     expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/ueber-uns">')
   })
 

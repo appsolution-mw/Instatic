@@ -57,25 +57,41 @@
  *     params collapse to empty; real `loop_<nodeId>_page` pagination always
  *     falls through so Layer A never serves stale pagination output.
  *
- * Locale resolution:
- *   - `resolvePublicRoute` (and `renderNotFoundResponse`) resolve locale
- *     FIRST, from the memoised latest site snapshot's `settings.localization`
- *     (`resolveSiteLocales` + `resolveRequestLocale`, Tasks 1 & 4). No
- *     published site → the single implicit default locale, identical to the
- *     pre-localization router.
+ * Locale resolution (host + path aware, Phase 4):
+ *   - `renderPublicResolution` resolves `{ locale, innerPath }` from
+ *     `url.pathname` + `url.hostname` against the memoised snapshot's
+ *     `settings.localization` (`resolveSiteLocales` + `resolveRequestLocale`).
+ *     A host equal to a published locale's `domain` short-circuits the prefix
+ *     scan; otherwise the path prefix is stripped. The zero-DB Layer A / Layer B
+ *     fast paths read settings from a DB-FREE `peek` of the memo (warm for
+ *     essentially every real request — the publish bake pre-warms it); the
+ *     authoritative resolution feeding the resolver + cache store loads the
+ *     snapshot and, on a cold memo only, re-resolves against it so a prefix or
+ *     domain locale still routes correctly on the first request. The resolved
+ *     locale + loaded snapshot are threaded INTO `resolvePublicRoute` (one
+ *     snapshot load per request). No published site → the single implicit
+ *     default locale, identical to the pre-localization router.
+ *   - `qualifiedPath = locale.basePath + innerPath` keys BOTH the Layer-A
+ *     artefact read and the Layer-B cache entry. For default and prefix
+ *     requests it equals `url.pathname` byte-for-byte (no cache-key churn); a
+ *     domain-host request maps `/about` → `/fr/about`, converging on the same
+ *     per-locale artefact/slot as the prefix form and closing the
+ *     `example.fr/about` vs `example.com/about` LRU collision. The cache store
+ *     key derives from the authoritative locale, so it never diverges from the
+ *     resolved route (no cross-locale poisoning).
+ *   - A domain locale reached at its PREFIX path on the canonical main host
+ *     (host of `settings.siteUrl`) 301s to `<scheme>://<domain><innerPath>`
+ *     (`domainLocaleForPrefixRequest`); any other host keeps serving the
+ *     prefix. Never cached.
  *   - The default locale's lookup is byte-for-byte the original
  *     single-language logic (`resolveDefaultLocaleRoute`). A secondary,
  *     published locale matches translated slugs instead
  *     (`resolveSecondaryLocaleRoute`), honouring each locale's
- *     `fallback: 'primary' | 'hide'` policy for untranslated content. Layer
- *     B's cache key needs no locale-specific change: `url.pathname` already
- *     contains the locale prefix, so different locales can never collide.
+ *     `fallback: 'primary' | 'hide'` policy for untranslated content.
  *   - The resolved `ResolvedLocale` is carried on the `page`/`row`
- *     resolution variants and threaded into the renderers (`renderPublicResolution`
- *     passes `resolution.locale`; `renderNotFoundResponse` resolves its own
- *     locale from the request path). `publicRenderer.ts` applies
- *     `localizePage`/`localizeCells` and computes `<html lang>`, per-locale
- *     SEO, and hreflang alternates from it (Task 6). Absent, or
+ *     resolution variants and threaded into the renderers. `publicRenderer.ts`
+ *     applies `localizePage`/`localizeCells` and computes `<html lang>`,
+ *     per-locale SEO, and hreflang alternates from it (Task 6). Absent, or
  *     `locale.isDefault`, output is byte-identical to the pre-localization
  *     renderer.
  */
@@ -103,7 +119,7 @@ import { getOrRender, peek } from './renderCache'
 import { getLatestSnapshotForVersion, peekLatestSnapshotForVersion } from './publishedSnapshotCache'
 import { getPublishVersion, registerVersionedCacheReset } from './publishState'
 import { canonicalRenderQuery } from './loopPrefetch'
-import { resolveRequestLocale } from './localeRouting'
+import { domainLocaleForPrefixRequest, parseCanonicalSite, resolveRequestLocale } from './localeRouting'
 
 // ---------------------------------------------------------------------------
 // Path helpers
@@ -392,13 +408,13 @@ async function resolveSecondaryLocaleRoute(
 /**
  * Resolve a public URL to a page, a data row, a redirect, or not-found.
  *
- * Locale resolution happens first: the memoised latest site snapshot
- * (`getLatestSnapshotForVersion`, cheap on warm calls — it only loads once
- * per publish version) supplies `settings.localization`, from which
- * `resolveSiteLocales` derives the ordered locale list and
- * `resolveRequestLocale` strips any matching path prefix. When no site has
- * been published yet, this degrades to the single implicit default locale —
- * identical to the pre-localization router.
+ * Locale resolution does NOT happen here — the caller
+ * (`renderPublicResolution`) resolves `{ locale, innerPath }` ONCE per request
+ * (host + path aware) and threads both the already-loaded `siteSnapshot` and
+ * the resolved locale in, so the whole request performs exactly one locale
+ * resolution and one snapshot load. When no site has been published yet the
+ * caller passes the single implicit default locale — identical to the
+ * pre-localization router.
  *
  * The default locale's lookup (`resolveDefaultLocaleRoute`) is byte-for-byte
  * the original single-language logic. A secondary, published locale
@@ -411,19 +427,18 @@ async function resolveSecondaryLocaleRoute(
 async function resolvePublicRoute(
   db: DbClient,
   url: URL,
+  siteSnapshot: PublishedPageSnapshot | null,
+  locale: ResolvedLocale,
+  innerPath: string,
 ): Promise<PublicRouteResolution> {
-  const siteSnapshot = await getLatestSnapshotForVersion(db, getPublishVersion())
-  const locales = siteLocales(siteSnapshot?.site.settings)
-  const { locale, innerPath } = resolveRequestLocale(url.pathname, locales)
-
   if (locale.isDefault) {
     return resolveDefaultLocaleRoute(db, siteSnapshot, innerPath, locale, url)
   }
 
-  // A secondary locale only ever resolves out of `resolveRequestLocale` when
-  // its `basePath` matched — which requires the locale list to have come from
-  // a real published site snapshot (the implicit-default fallback list has
-  // exactly one, default, entry). So `siteSnapshot` is always non-null here.
+  // A secondary locale only ever resolves when its `basePath`/`domain` matched
+  // — which requires the locale list to have come from a real published site
+  // snapshot (the implicit-default fallback list has exactly one, default,
+  // entry). So `siteSnapshot` is always non-null here.
   if (!siteSnapshot) return { kind: 'not-found' }
   return resolveSecondaryLocaleRoute(db, siteSnapshot, innerPath, locale)
 }
@@ -466,12 +481,53 @@ export async function renderPublicResolution(
   // real pagination keeps a bounded, canonical key (ISS-032).
   const canonicalQuery = canonicalRenderQuery(url.searchParams)
 
+  // ── Fast-path locale resolution (DB-free) ────────────────────────────────
+  // Settings come from a DB-FREE `peek` of the snapshot memo so the Layer A /
+  // Layer B fast paths below stay zero-DB (the "serve entirely from disk"
+  // guarantee). The memo is warm for essentially every request that matters:
+  // the publish bake pre-warms it, and any prior request this version warms it.
+  // `url.hostname` short-circuits to a domain locale; otherwise the path prefix
+  // is stripped. `fastPath` (locale.basePath + innerPath) keys both the artefact
+  // read and the cache lookup: for default/prefix requests it equals
+  // `url.pathname`; a warm-memo domain-host request maps `/about` → `/fr/about`,
+  // converging on the same per-locale slot as the prefix form and closing the
+  // `example.fr/about` vs `example.com/about` LRU collision. A genuinely cold
+  // memo (first request after a restart, nothing pre-warmed) has no settings, so
+  // it resolves to the implicit default locale and `fastPath` collapses to
+  // `url.pathname` — byte-identical pre-localization behaviour — while the
+  // authoritative resolution below re-runs against the freshly loaded snapshot.
+  const version = getPublishVersion()
+  const peeked = peekLatestSnapshotForVersion(version)
+  const fastLocales = siteLocales(peeked?.site.settings)
+  const fast = resolveRequestLocale(url.pathname, fastLocales, url.hostname)
+  const fastPath = `${fast.locale.basePath}${fast.innerPath}`
+
+  // ── Canonical 301: main-host prefix path → the locale's own domain ───────
+  // A domain locale reached at its PREFIX path on the canonical main host (the
+  // host of `settings.siteUrl`) redirects to `<scheme>://<domain><innerPath>`
+  // so the domain form is authoritative. Any other host (dev/unknown), or a
+  // cold memo (no settings), returns null here and keeps serving the prefix
+  // path. Never cached — cheap to recompute and it must not poison the LRU.
+  const canonical = domainLocaleForPrefixRequest(
+    url.pathname,
+    fastLocales,
+    url.hostname,
+    peeked?.site.settings.siteUrl,
+  )
+  if (canonical) {
+    // Non-null by construction: `domainLocaleForPrefixRequest` only fires when
+    // it parsed the same siteUrl to a canonical host.
+    const { scheme } = parseCanonicalSite(peeked?.site.settings.siteUrl)!
+    const location = `${scheme}//${canonical.locale.domain!.trim().toLowerCase()}${canonical.innerPath}${url.search}`
+    return new Response(null, { status: 301, headers: { location } })
+  }
+
   // ── Layer A: disk artefact fast-path ─────────────────────────────────────
   // Only for requests whose canonical query is empty. Real loop pagination
   // (e.g. `?loop_x_page=2`) falls through to Layer B so it is never served the
   // canonical URL's baked HTML; junk query strings still hit the disk artefact.
   if (uploadsDir && canonicalQuery === '') {
-    const html = await readArtefact(uploadsDir, url.pathname)
+    const html = await readArtefact(uploadsDir, fastPath)
     if (html !== null) {
       return new Response(html, {
         headers: { 'content-type': 'text/html; charset=utf-8' },
@@ -484,15 +540,25 @@ export async function renderPublicResolution(
   // without touching the DB. Route retractions (unpublish, soft-delete, table
   // move) bump the publish version, which turns every cached entry into a
   // miss — a deleted route can never be served from a stale entry.
-  const cacheKey = { urlPath: url.pathname, queryString: canonicalQuery }
-  const warm = peek(cacheKey)
+  const warm = peek({ urlPath: fastPath, queryString: canonicalQuery })
   if (warm) {
     return new Response(warm.body, { headers: warm.headers, status: warm.status })
   }
 
-  // Resolve outside the cache factory so redirects and not-founds are never
-  // stored in the LRU.
-  const resolution = await resolvePublicRoute(db, url)
+  // ── Authoritative resolution ─────────────────────────────────────────────
+  // Load the snapshot for the resolver (a no-op memo read when `peek` was warm).
+  // When the peek was warm the fast resolution is already authoritative and is
+  // reused verbatim; when it was cold we re-run against the freshly loaded
+  // snapshot so a prefix/domain locale still resolves correctly on the first
+  // request. The cache STORE key derives from this authoritative locale, so it
+  // never diverges from the resolved route — no cross-locale poisoning. Resolve
+  // outside the cache factory so redirects and not-founds are never stored.
+  const siteSnapshot = peeked ?? await getLatestSnapshotForVersion(db, version)
+  const { locale, innerPath } = peeked
+    ? fast
+    : resolveRequestLocale(url.pathname, siteLocales(siteSnapshot?.site.settings), url.hostname)
+  const cacheKey = { urlPath: `${locale.basePath}${innerPath}`, queryString: canonicalQuery }
+  const resolution = await resolvePublicRoute(db, url, siteSnapshot, locale, innerPath)
   if (resolution.kind === 'not-found') return null
   if (resolution.kind === 'redirect') {
     return new Response(null, {
@@ -575,7 +641,7 @@ export async function renderNotFoundResponse(
   const warmSnapshot = uploadsDir ? peekLatestSnapshotForVersion(getPublishVersion()) : undefined
   if (uploadsDir && warmSnapshot) {
     const locales = siteLocales(warmSnapshot.site.settings)
-    const { locale } = resolveRequestLocale(url.pathname, locales)
+    const { locale } = resolveRequestLocale(url.pathname, locales, url.hostname)
     if (!locale.isDefault) {
       const localizedHtml = await readArtefact(uploadsDir, `${locale.basePath}${NOT_FOUND_ARTEFACT_URL_PATH}`)
       if (localizedHtml !== null) {
@@ -600,7 +666,7 @@ export async function renderNotFoundResponse(
   const snapshot = warmSnapshot ?? await getLatestSnapshotForVersion(db, getPublishVersion())
   if (!snapshot || !resolveNotFoundTemplate(snapshot.site)) return null
 
-  const { locale } = resolveRequestLocale(url.pathname, siteLocales(snapshot.site.settings))
+  const { locale } = resolveRequestLocale(url.pathname, siteLocales(snapshot.site.settings), url.hostname)
   const cacheKey = { urlPath: `${locale.basePath}${NOT_FOUND_ARTEFACT_URL_PATH}`, queryString: '' }
   const warm = peek(cacheKey)
   if (warm) {

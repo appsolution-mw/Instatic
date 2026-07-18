@@ -265,6 +265,9 @@ export async function handleHoleRequest(
     settings: snap.site.settings,
     localeCode,
     target: isTemplatePage(foundPage) ? { kind: 'roots' } : { kind: 'page', page: foundPage },
+    // Live fragment hydration → thread `siteUrl` so a domain locale's switcher
+    // link stays absolute, matching the baked page it hydrates into.
+    siteUrl: snap.site.settings.siteUrl,
   })
 
   // Reconstruct the originating page URL forwarded by the runtime (`u`). Falls

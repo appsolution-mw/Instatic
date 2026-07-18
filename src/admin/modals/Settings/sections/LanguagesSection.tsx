@@ -53,6 +53,17 @@ const BULK_MODE_OPTIONS = [
 const PATH_SEGMENT_PATTERN = /^[a-z0-9-_]+$/i
 /** BCP-47-ish locale code: letters, digits, hyphen (e.g. `de`, `fr-CH`). */
 const LOCALE_CODE_PATTERN = /^[a-z0-9-]+$/i
+/** A value starting with a URI scheme (`http://`, `https://`, ...). Used to give a targeted hint. */
+const SCHEME_PREFIX_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i
+/**
+ * A bare hostname: one or more dot-separated labels of letters, digits, and
+ * hyphens (no leading/trailing hyphen per label), with at least one dot (e.g.
+ * "example.com", "shop.example.co.uk"). Rejects a scheme ("http://"),
+ * slashes, ports, spaces, and leading/trailing dots. Subdomains are allowed.
+ * Punycode/IDN labels (e.g. "xn--...") match this same pattern and are
+ * accepted as-is — no separate IDN handling.
+ */
+const HOSTNAME_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i
 
 /**
  * The path segment a locale is actually served under: its explicit
@@ -61,6 +72,22 @@ const LOCALE_CODE_PATTERN = /^[a-z0-9-]+$/i
  */
 function effectivePrefix(locale: LocaleConfig): string {
   return (locale.pathPrefix?.trim() || locale.code).toLowerCase()
+}
+
+/**
+ * Hostname parsed from `siteUrl`, lowercased — or null when `siteUrl` is
+ * unset or unparseable. This is the host the DEFAULT locale already lives on
+ * (server-side counterpart: `parseCanonicalSite` in
+ * `server/publish/localeRouting.ts` — kept separate here since admin code
+ * must not import server modules).
+ */
+function mainSiteHost(siteUrl: string | undefined): string | null {
+  if (!siteUrl) return null
+  try {
+    return new URL(siteUrl).hostname.toLowerCase()
+  } catch {
+    return null
+  }
 }
 
 export function LanguagesSection() {
@@ -112,6 +139,34 @@ export function LanguagesSection() {
     }
     const candidate = trimmed.toLowerCase()
     const collides = locales.some((l) => l.code !== code && effectivePrefix(l) === candidate)
+    if (collides) return `"${trimmed}" is already used by another locale.`
+    return null
+  }
+
+  /**
+   * Validate a locale's proposed `domain` before it is committed. Empty is
+   * valid (no domain — the locale serves under its path prefix). A non-empty
+   * value must be a bare hostname (see `HOSTNAME_PATTERN`); must not equal
+   * the main site's host (parsed from `settings.siteUrl` — that host is
+   * where the default locale already lives, per P4-3); and must not collide
+   * with any OTHER locale's configured domain. Returns an error message, or
+   * null when the value is safe to persist.
+   */
+  function validateLocaleDomain(code: string, rawDomain: string): string | null {
+    const trimmed = rawDomain.trim()
+    if (trimmed === '') return null
+    if (SCHEME_PREFIX_PATTERN.test(trimmed)) {
+      return 'Enter the bare hostname — no "http://" or "https://" prefix.'
+    }
+    if (!HOSTNAME_PATTERN.test(trimmed)) {
+      return 'Enter a valid hostname (letters, digits, hyphens, and dots — no ports, slashes, or spaces).'
+    }
+    const candidate = trimmed.toLowerCase()
+    const mainHost = mainSiteHost(settings.siteUrl)
+    if (mainHost && candidate === mainHost) {
+      return `"${trimmed}" is the main site's domain — the default locale already lives there.`
+    }
+    const collides = locales.some((l) => l.code !== code && l.domain?.trim().toLowerCase() === candidate)
     if (collides) return `"${trimmed}" is already used by another locale.`
     return null
   }
@@ -177,6 +232,7 @@ export function LanguagesSection() {
                 locale={locale}
                 isDefault={locale.code === (localization?.defaultLocale ?? defaultCode)}
                 validatePrefix={(raw) => validatePathPrefix(locale.code, raw)}
+                validateDomain={(raw) => validateLocaleDomain(locale.code, raw)}
                 onUpdate={(patch) => updateLocale(locale.code, patch)}
                 onRemove={() => removeLocale(locale.code)}
               />
@@ -197,16 +253,19 @@ interface LocaleRowProps {
   isDefault: boolean
   /** Returns an inline error for a proposed path prefix, or null when valid. */
   validatePrefix: (rawPrefix: string) => string | null
+  /** Returns an inline error for a proposed domain, or null when valid. */
+  validateDomain: (rawDomain: string) => string | null
   onUpdate: (patch: Partial<LocaleConfig>) => void
   onRemove: () => void
 }
 
-function LocaleRow({ locale, isDefault, validatePrefix, onUpdate, onRemove }: LocaleRowProps) {
+function LocaleRow({ locale, isDefault, validatePrefix, validateDomain, onUpdate, onRemove }: LocaleRowProps) {
   const publishedId = `lang-published-${locale.code}`
   const fallbackId = `lang-fallback-${locale.code}`
   const pathId = `lang-path-${locale.code}`
   const domainId = `lang-domain-${locale.code}`
   const [prefixError, setPrefixError] = useState<string | null>(null)
+  const [domainError, setDomainError] = useState<string | null>(null)
 
   function commitPrefix(raw: string) {
     const error = validatePrefix(raw)
@@ -216,6 +275,17 @@ function LocaleRow({ locale, isDefault, validatePrefix, onUpdate, onRemove }: Lo
     }
     setPrefixError(null)
     onUpdate({ pathPrefix: raw.trim() || undefined })
+  }
+
+  function commitDomain(raw: string) {
+    const error = validateDomain(raw)
+    if (error) {
+      setDomainError(error)
+      return
+    }
+    setDomainError(null)
+    const trimmed = raw.trim()
+    onUpdate({ domain: trimmed ? trimmed.toLowerCase() : undefined })
   }
 
   return (
@@ -298,13 +368,28 @@ function LocaleRow({ locale, isDefault, validatePrefix, onUpdate, onRemove }: Lo
             type="text"
             defaultValue={locale.domain ?? ''}
             placeholder="example.com"
-            onBlur={(e) => onUpdate({ domain: e.target.value.trim() || undefined })}
+            disabled={isDefault}
+            invalid={!!domainError}
+            onBlur={(e) => commitDomain(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
           />
-          <p className={s.fieldHint}>
-            Optional — served on this domain instead of the path prefix. Activates with domain
-            routing.
-          </p>
+          {isDefault ? (
+            <p className={s.fieldHint}>
+              Domain routing doesn't apply to the default locale — it's always served at the site
+              root.
+            </p>
+          ) : (
+            <p className={s.fieldHint}>
+              Optional — served at this domain's root instead of the path prefix. The main site's
+              prefix path 301s here once configured, and this domain's DNS must point at this
+              installation.
+            </p>
+          )}
+          {domainError && (
+            <p role="alert" className={s.localeError}>
+              {domainError}
+            </p>
+          )}
         </div>
       </div>
 

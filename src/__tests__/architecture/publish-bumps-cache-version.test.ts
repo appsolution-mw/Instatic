@@ -1,9 +1,14 @@
 /**
  * Architecture gate: every publish/unpublish entry point bumps the publish
  * version — either the bare `bumpPublishVersion()` (publishes, which already
- * hold the publish lock) or `bumpPublishVersionSerialized()` (retractions
- * outside a publish: unpublish, soft-delete, table move) — and imports it
- * from the publish-state module.
+ * hold the publish lock and re-warm the snapshot memo themselves) or
+ * `bumpPublishVersionSerialized(db)` (retractions outside a publish:
+ * unpublish, soft-delete, table move — the `db` threads through so the
+ * serialized bump can re-warm the snapshot memo, closing the wrong-language
+ * window on fully-static sites) — and imports it from the publish-state
+ * module. The warm itself is hooked into `publishState` by
+ * `publishedSnapshotCache` via `registerPostBumpWarm`, keeping the state
+ * leaf free of repository imports (cycle-gated).
  *
  * Covered files:
  *   - server/publish/publishSite.ts             (publishDraftSite)
@@ -42,14 +47,15 @@ describe('publish-bumps-cache-version', () => {
       const src = read(file)
       const bumps =
         src.includes('bumpPublishVersion()') ||
-        src.includes('bumpPublishVersionSerialized()')
+        src.includes('bumpPublishVersionSerialized(db)')
       expect(bumps).toBe(true)
     })
 
     it(`${file} imports bumpPublishVersion from the publish-state module`, () => {
       const src = read(file)
       const expectedPath = EXPECTED_IMPORT_PATHS[file]
-      // The import must name publishState as the source and include bumpPublishVersion.
+      // The import must name publishState as the source and include
+      // bumpPublishVersion (the Serialized variant matches by prefix).
       const hasImport =
         src.includes(`from ${expectedPath}`) &&
         src.includes('bumpPublishVersion')

@@ -492,10 +492,39 @@ describe('publishDraftSite — per-locale bake', () => {
     ],
   }
 
-  /** Fake DB serving one draft site: the given pages + `settings.localization`. */
-  function buildLocaleFakeDb(pages: Page[], siteUrl?: string) {
+  /**
+   * Fake DB serving one draft site: the given pages + `settings.localization`
+   * (overridable per test). The `site_json` inserted into `site_snapshots`
+   * during the publish is captured and served back on the latest-snapshot
+   * query, so the post-publish memo warm (`warmLatestSnapshotMemo`) sees the
+   * freshly-published site — mirroring the real DB.
+   */
+  function buildLocaleFakeDb(
+    pages: Page[],
+    siteUrl?: string,
+    localizationOverride?: NonNullable<SiteSettings['localization']>,
+  ) {
+    let capturedSiteJson: unknown = null
     return createFakeDb(async (sql: string, params: unknown[]): Promise<DbResult> => {
       const s = sql.replace(/\s+/g, ' ').trim().toLowerCase()
+
+      // getLatestPublishedSiteSnapshot — MUST precede the listDataRows branch
+      // (its SQL also contains `select data_rows.id` + `order by`). Serves the
+      // site_json captured from this publish's own snapshot insert.
+      if (s.includes('site_snapshots.site_json')) {
+        return capturedSiteJson
+          ? {
+              rows: [{
+                row_id: pages[0]?.id ?? 'page_home',
+                site_json: capturedSiteJson,
+                runtime_assets_json: null,
+                importmap_body: null,
+                importmap_sha256: null,
+              }],
+              rowCount: 1,
+            }
+          : { rows: [], rowCount: 0 }
+      }
 
       if (s.startsWith('select id, name, version, enabled, lifecycle_status')) {
         return { rows: [], rowCount: 0 } // plugin listing for hook bus
@@ -516,7 +545,7 @@ describe('publishDraftSite — per-locale bake', () => {
                 settings: {
                   metaTitle: 'Test Site',
                   shortcuts: {},
-                  localization,
+                  localization: localizationOverride ?? localization,
                   ...(siteUrl ? { siteUrl } : {}),
                 },
                 runtime: {
@@ -593,6 +622,8 @@ describe('publishDraftSite — per-locale bake', () => {
         return { rows: [{ next_version: 1 }], rowCount: 1 }
       }
       if (s.includes('insert into site_snapshots')) {
+        // Param order: (id, site_json, content_hash, importmap_body, sha256).
+        capturedSiteJson = params[1]
         return { rows: [], rowCount: 1 }
       }
       if (s.includes('insert into data_row_versions')) {
@@ -693,6 +724,98 @@ describe('publishDraftSite — per-locale bake', () => {
     // hreflang alternates attached (3 published locales).
     expect(xml).toContain('hreflang="x-default"')
     expect(xml).toContain('<xhtml:link rel="alternate" hreflang="en" href="https://example.com/en/about"/>')
+  })
+
+  it('a rows-less publish warms the snapshot memo, so a domain host serves its qualified Layer A artefact with zero per-request DB', async () => {
+    // Regression: `bakePublishedDataRowArtefacts` early-returns before its
+    // snapshot read when the site has no published rows, so before the
+    // unconditional post-bump warm in `publishDraftSite`, every rows-less
+    // publish left the memo COLD — and on a fully-static site (every route a
+    // Layer A hit) nothing ever warmed it, so a domain host was served the
+    // DEFAULT locale's artefacts indefinitely.
+    const home = localizedTextPage('page_home', 'index', 'Home DE', {
+      fr: { tree: { msg: { text: 'Accueil FR' } } },
+    })
+    const db = buildLocaleFakeDb([home], 'https://example.com', {
+      defaultLocale: 'de',
+      locales: [
+        { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', domain: 'example.fr', published: true, fallback: 'primary' },
+      ],
+    })
+
+    const { publishDraftSite } = await import('../../../server/publish/publishSite')
+    await publishDraftSite(db, 'user-1', uploadsDir)
+
+    // The publish itself warmed the memo for the now-current version.
+    const { peekLatestSnapshotForVersion } = await import('../../../server/publish/publishedSnapshotCache')
+    const { getPublishVersion } = await import('../../../server/publish/publishState')
+    expect(peekLatestSnapshotForVersion(getPublishVersion())).toBeDefined()
+
+    // A domain-host request maps / → the locale-qualified /fr/ artefact and is
+    // served entirely from disk — the throwing DB proves zero per-request DB.
+    const throwingDb = createFakeDb(async (sql: string): Promise<DbResult> => {
+      throw new Error(`unexpected DB query serving a warm domain-host request: ${sql.slice(0, 80)}`)
+    })
+    const res = await handleServerRequest(new Request('http://example.fr/'), { db: throwingDb, uploadsDir })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toContain('Accueil FR')
+  })
+
+  it('bakes a root sitemap (main-host URLs only) plus a per-domain sitemap, and serves them host-aware', async () => {
+    // de = default (main host), en = prefix (main host), fr = domain locale.
+    const home = localizedTextPage('page_home', 'index', 'Home DE')
+    const about = localizedTextPage('page_about', 'ueber-uns', 'About DE', {
+      en: { slug: 'about' },
+      fr: { slug: 'a-propos' },
+    })
+    const db = buildLocaleFakeDb([home, about], 'https://example.com', {
+      defaultLocale: 'de',
+      locales: [
+        { code: 'de', label: 'Deutsch', published: true, fallback: 'primary' },
+        { code: 'en', label: 'English', pathPrefix: 'en', published: true, fallback: 'primary' },
+        { code: 'fr', label: 'Français', pathPrefix: 'fr', domain: 'example.fr', published: true, fallback: 'primary' },
+      ],
+    })
+
+    const { publishDraftSite } = await import('../../../server/publish/publishSite')
+    await publishDraftSite(db, 'user-1', uploadsDir)
+
+    // Root sitemap: only main-host URLs (de + en), never the fr domain URLs.
+    const rootBytes = await readStaticAsset(uploadsDir, '/sitemap.xml')
+    expect(rootBytes).not.toBeNull()
+    const rootXml = new TextDecoder().decode(rootBytes!)
+    expect(rootXml).toContain('<loc>https://example.com/ueber-uns</loc>')
+    expect(rootXml).toContain('<loc>https://example.com/en/about</loc>')
+    expect(rootXml).not.toContain('<loc>https://example.fr/')
+    // But reciprocal alternates still reference the fr domain URL.
+    expect(rootXml).toContain('href="https://example.fr/a-propos"')
+
+    // Per-domain sitemap: only the fr domain URLs, absolute on example.fr.
+    const frBytes = await readStaticAsset(uploadsDir, '/fr/sitemap.xml')
+    expect(frBytes).not.toBeNull()
+    const frXml = new TextDecoder().decode(frBytes!)
+    expect(frXml).toContain('<loc>https://example.fr/a-propos</loc>')
+    expect(frXml).not.toContain('<loc>https://example.com/')
+
+    // Host-aware serving: the fr domain host reads the fr sitemap; the main host
+    // (and any other host) reads the root. The warm memo means zero per-request DB.
+    const throwingDb = createFakeDb(async (sql: string): Promise<DbResult> => {
+      throw new Error(`unexpected DB query serving a warm sitemap request: ${sql.slice(0, 80)}`)
+    })
+
+    const frRes = await handleServerRequest(new Request('http://example.fr/sitemap.xml'), { db: throwingDb, uploadsDir })
+    expect(frRes.status).toBe(200)
+    expect(await frRes.text()).toBe(frXml)
+
+    const mainRes = await handleServerRequest(new Request('http://example.com/sitemap.xml'), { db: throwingDb, uploadsDir })
+    expect(mainRes.status).toBe(200)
+    expect(await mainRes.text()).toBe(rootXml)
+
+    // An unknown host falls back to the root sitemap.
+    const unknownRes = await handleServerRequest(new Request('http://unknown.example/sitemap.xml'), { db: throwingDb, uploadsDir })
+    expect(unknownRes.status).toBe(200)
+    expect(await unknownRes.text()).toBe(rootXml)
   })
 })
 

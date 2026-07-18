@@ -194,6 +194,9 @@ async function renderMergedTemplate(
       settings: snapshot.site.settings,
       localeCode: ctx.locale && !ctx.locale.isDefault ? ctx.locale.code : undefined,
       target: navTarget,
+      // Published render → thread `siteUrl` so a domain locale links to its own
+      // host absolutely (prefix locales stay relative).
+      siteUrl: snapshot.site.settings.siteUrl,
     }),
   })
   // Per-page injection set = candidates from the render (emitted ∪ hole

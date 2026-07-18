@@ -40,7 +40,7 @@ export const LocaleConfigSchema = Type.Object({
   label: Type.String(),
   /** URL prefix segment (no slashes). Defaults to `code`. Ignored for the default locale. */
   pathPrefix: Type.Optional(Type.String()),
-  /** Optional dedicated host for this locale (activated in the domain-routing phase). */
+  /** Optional dedicated host for a SECONDARY locale — served at its own root instead of a path prefix (ignored for the default locale). See docs/features/localization.md → "Domain routing". */
   domain: Type.Optional(Type.String()),
   /** Per-locale publish toggle — unpublished locales are never routed, baked, or listed. */
   published: Type.Boolean(),

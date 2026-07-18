@@ -348,7 +348,7 @@ export async function handleSiteDocumentRoutes(req: Request, db: DbClient): Prom
     // serializes against the publish lock, which itself waits on the
     // transaction chain). The multi-admin live-sync plan emits its site
     // events from this point too.
-    if (deletedPublishedPage) await bumpPublishVersionSerialized()
+    if (deletedPublishedPage) await bumpPublishVersionSerialized(db)
 
     return jsonResponse({ ok: true, seq })
   } catch (err) {

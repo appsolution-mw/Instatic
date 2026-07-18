@@ -12,15 +12,16 @@ Instatic renders one page tree per page — there is no per-locale copy of the t
 - `resolveSiteLocales(settings)` is the one normalizer every consumer (router, publisher, bake, editor) calls — always returns at least one locale, default first with `basePath: ''`.
 - Per-row translations live in `RowLocalizations` (`data_rows.localizations_json` / `data_row_versions.localizations_json`, migration `021_row_localizations`) — a sparse `{ [localeCode]: { slug?, cells?, tree?, seo?, sourceHash? } }` map. Source of truth: `src/core/page-tree/localizations.ts`.
 - One resolution engine, `src/core/page-tree/localize.ts`, backs every surface: `localizePage`, `localizeCells`, `localizedPageSlug`, `localizedRowSlug`, `hasLocaleTranslation`. Nothing else re-implements fallback semantics.
-- Routing is **prefix-only** in this phase: `resolveRequestLocale` (`server/publish/localeRouting.ts`) strips a matched, published locale's `basePath` from the pathname. Domain-per-locale is config-only until a later phase (see "Roadmap").
+- Routing is **host-aware, then path-prefix**: `resolveRequestLocale` (`server/publish/localeRouting.ts`) first checks whether the request host equals a published secondary locale's configured `domain` (short-circuits, path untouched); otherwise it strips a matched, published locale's `basePath` from the pathname. A domain locale reached at its main-host prefix path 301s to its own domain (query preserved) once `siteUrl` is set. See "Domain routing" below.
 - A `fallback: 'hide'` secondary locale 404s any page/row it has no translation entry for; `fallback: 'primary'` serves the primary content at the localized URL instead.
-- A full publish bakes Layer A artefacts **once per published locale** under `current/<basePath>/...` (default locale unprefixed at the root); `sitemap.xml` is baked once, when `siteUrl` is set, with `<xhtml:link>` hreflang alternates.
+- A full publish bakes Layer A artefacts **once per published locale** under `current/<basePath>/...` (default locale unprefixed at the root); a **domain locale** additionally gets its own `<basePath>/sitemap.xml` (main-host-only URLs stay in the root `sitemap.xml`), both baked once, when `siteUrl` is set, with `<xhtml:link>` hreflang alternates.
 - Layer C hole fragments carry the requesting locale via `data-instatic-locale` → `&locale=` on the fetch URL; omitted entirely for the default locale (zero-diff invariant).
 - Editor translation UI is built: a canvas locale switcher, secondary-locale overlay rendering + write redirection, per-node override reset, a per-locale slug/SEO dialog, Site Explorer status badges (Site editor), and a per-entry locale editor with per-row status chips in the entry list (Content workspace). Structural edits (paste, componentize, whole-site import) and the AI agent's write tools are gated in translation mode, and the in-editor preview renders the localized page. See "Editor translation model" and "Admin UI".
 - Translation status is registry-free core: `isTranslatableProp` / `isTranslatableDataField` decide what translates; `translatableSourceHash` / `translatableRowSourceHash` stamp a primary-content fingerprint; `translationStatusFor` derives `missing` / `current` / `outdated`. Source of truth: `src/core/page-tree/translationStatus.ts`.
 - **AI-assisted translation is built.** One structured model call (`runStructured`, `server/ai/structured/`) translates a page's or row's translatable surface in `missing` or `all` mode and returns a `LocaleContentOverride` patch (translated keys + `sourceHash` only) that merges via the shared `mergeLocaleOverridePatch` rule. Exposed through `POST /admin/api/cms/translate` (per-target, return or server apply) and a leader-locked bulk-run scheduler (`translation_runs` table, migration `022`) for whole-site background runs. UI entry points: the canvas `LocaleSwitcher` and `LocalizePageDialog` (Site editor), a "Translate entry" button (Content workspace), and per-locale bulk controls in Settings → Languages. See "AI-assisted translation".
-- Admin UI: Settings → Languages (`src/admin/modals/Settings/sections/LanguagesSection.tsx`) manages `localization.locales` and per-locale bulk translation; Settings → General has the `siteUrl` field.
-- Not yet built: changing the default locale via UI, domain routing, per-string translation diffing. See "Roadmap".
+- Admin UI: Settings → Languages (`src/admin/modals/Settings/sections/LanguagesSection.tsx`) manages `localization.locales` (including per-locale `domain` with client-side format/collision validation) and per-locale bulk translation; Settings → General has the `siteUrl` field.
+- **Domain routing (Phase 4) is built.** A published secondary locale's `domain` serves that locale at its own host root; the router, hreflang/locale-nav hrefs, per-domain sitemaps, and the public-form CSRF gate are all host-aware. See "Domain routing".
+- Not yet built: changing the default locale via UI, per-string translation diffing, `<link rel="canonical">`. See "Roadmap".
 
 ---
 
@@ -34,7 +35,7 @@ export interface LocaleConfig {
   code: string                          // BCP-47 tag: "de", "en", "fr-CH"
   label: string                         // display name
   pathPrefix?: string                   // URL segment; defaults to `code`. Ignored for the default locale.
-  domain?: string                       // dedicated host — config-only, not routed yet (see Roadmap)
+  domain?: string                       // dedicated host for a SECONDARY locale — served at its own root (see "Domain routing")
   published: boolean                    // unpublished locales are never routed, baked, or listed
   fallback: 'primary' | 'hide'          // untranslated content: serve primary, or 404
 }
@@ -113,7 +114,7 @@ One module resolves locale content everywhere — the editor canvas overlay, the
 
 ## Routing
 
-Routing in this phase is **prefix-only**; `LocaleConfig.domain` is stored and surfaced in the settings UI but not yet consulted by the router (see "Roadmap").
+A request maps to a locale in one of two ways, tried in order: **host** (domain-per-locale), then **path prefix**. Both are resolved in `server/publish/localeRouting.ts` and consumed by `server/publish/publicRouter.ts`.
 
 ### `resolveRequestLocale` — `server/publish/localeRouting.ts`
 
@@ -121,10 +122,17 @@ Routing in this phase is **prefix-only**; `LocaleConfig.domain` is stored and su
 export function resolveRequestLocale(
   pathname: string,
   locales: ResolvedLocale[],
+  host?: string,
 ): { locale: ResolvedLocale; innerPath: string }
 ```
 
-Iterates the locale list (skipping the default, unpublished locales, and any `basePath: ''` entry), matches `pathname` against each `basePath` as a **whole path segment** (`pathname === basePath`, `=== basePath + '/'`, or `startsWith(basePath + '/')`) — `/english` never matches a `/en` prefix. On no match, falls back to the default locale with the pathname untouched. `resolvePublicRoute` (`server/publish/publicRouter.ts`) calls this **first**, before any DB-backed route lookup, deriving the locale list from the latest published site snapshot (or the single implicit default when nothing has published yet).
+1. **Host match — `matchDomainLocale(host, locales)`.** When the request host equals a **published, SECONDARY** locale's configured `domain`, that locale wins outright and the path is returned **unchanged** (`innerPath === pathname`) — there is no prefix to strip, even when the domain locale also carries a `/prefix` basePath. The **default** locale is always skipped here (a `domain` configured on it is ignored): the default locale is the main site and always serves at `siteUrl`'s own root, so serving it again at a second host would create an uncanonicalized duplicate no hreflang/sitemap URL ever points at.
+2. **Path-prefix match — `matchPrefixLocale`.** Iterates the locale list (skipping the default, unpublished locales, and any `basePath: ''` entry), matches `pathname` against each `basePath` as a **whole path segment** (`pathname === basePath`, `=== basePath + '/'`, or `startsWith(basePath + '/')`) — `/english` never matches a `/en` prefix.
+3. **Fallback.** No match at all → the default locale, pathname untouched.
+
+**Host normalization is strict and one-directional.** The request host is `trim().toLowerCase()` with any `:port` suffix stripped (`Example.FR:8443` matches `example.fr`); a configured `domain` is only lowercased, never port/scheme-stripped — a `domain` value that itself carries a scheme or port (`https://example.es`, `example.pt:8443`) can never equal a bare hostname and so can never match (the Languages settings UI rejects those formats at input time — see "Admin UI"). **Forwarded headers (`X-Forwarded-Host` / `X-Forwarded-Proto`) are never consulted** — callers always pass `url.hostname` / the raw `Host` header, the same discipline the CSRF layer uses.
+
+`resolvePublicRoute` (`server/publish/publicRouter.ts`) calls `resolveRequestLocale` **first**, before any DB-backed route lookup, deriving the locale list from the latest published site snapshot (or the single implicit default when nothing has published yet). No configured domain, or a request on any other host (local dev, an unrecognized hostname, a proxy's internal name) → falls straight through to the path-prefix scan, so **path-prefix routing keeps working everywhere a domain isn't configured or doesn't match** — this is what makes `localhost:5173/fr/...` still serve the `fr` locale in dev even when `fr` is configured with a production `domain`.
 
 ### Serving a secondary locale's route
 
@@ -139,7 +147,83 @@ A page/row that has been **renamed** for a locale (an explicit, non-blank slug o
 
 ### 404s are locale-aware too
 
-`renderNotFoundResponse` resolves the request's locale the same way, and serves a locale-prefixed baked `404.html` (`<basePath>/404`) before falling back to the root `/404` or a live render. The Layer B not-found cache key is locale-prefixed (`${locale.basePath}/404`) so one locale's rendered 404 body can never be served to, or evict, another locale's slot.
+`renderNotFoundResponse` resolves the request's locale the same way (host, then path prefix), and serves a locale-prefixed baked `404.html` (`<basePath>/404`) before falling back to the root `/404` or a live render. The Layer B not-found cache key is locale-prefixed (`${locale.basePath}/404`) so one locale's rendered 404 body can never be served to, or evict, another locale's slot.
+
+## Domain routing
+
+A published SECONDARY locale with a configured `domain` serves at that host's **root** instead of its path prefix — `example.fr/about` rather than `example.com/fr/about`. This is layered entirely on top of the prefix-routing machinery above: every consumer (router, hreflang, locale nav, sitemap, form CSRF) branches on the same gate — a domain locale is simply a locale whose request/href/cache identity comes from a host instead of a `basePath`.
+
+### One resolution per request — `renderPublicResolution`
+
+`server/publish/publicRouter.ts` resolves `{ locale, innerPath }` from `url.pathname` **and** `url.hostname` exactly **once** per request, and threads the result into both the resolver and the Layer A/B cache keys — there is no second, independent locale resolution later in the pipeline.
+
+- **`qualifiedPath = locale.basePath + innerPath`** is the path used for the Layer-A `readArtefact` disk read AND the Layer-B cache key (`urlPath`). For the default locale and prefix locales this is byte-identical to `url.pathname` (zero cache-key churn — a single-language or prefix-only site sees no change at all). For a domain-host request it maps `/about` → `/fr/about`, converging on the exact same per-locale artefact/cache slot the prefix form uses — this is what closes the `example.fr/about` vs `example.com/about` cache-key collision (two different visitor-facing URLs would otherwise fight over one LRU entry).
+- **Zero-DB fast path stays zero-DB.** Layer A/B settings come from a DB-free `peek` of the warm snapshot memo (see "Snapshot-memo warm lifecycle" below) — a domain-host request that hits a baked artefact or a warm cache entry never touches the database, same as a prefix or default-locale request.
+- **No cross-locale cache poisoning.** The cache **store** key always derives from the authoritative (not the opportunistic fast-path) locale resolution, so a cold-memo mismatch can never store a response under the wrong locale's slot.
+
+### Canonical redirect — main-host prefix path → the locale's domain
+
+When a domain locale is reached at its **prefix path on the canonical main host** (the host of `settings.siteUrl`) — e.g. a visitor or a stale inbound link hits `main.example.com/fr/about` where `fr` is configured with `domain: example.fr` — the router 301s to `https://example.fr/about`, preserving the query string. `domainLocaleForPrefixRequest` (`server/publish/localeRouting.ts`) gates this: it fires only when the request host normalizes to the same hostname `siteUrl` parses to AND the matched prefix locale carries a `domain`. Any other host (dev, an unrecognized hostname, the domain's own host, or no `siteUrl` configured at all) leaves the prefix path serving normally — the redirect is additive, never a hard requirement. The redirect is never cached (cheap to recompute, and caching it would risk serving a stale 301 after a domain is unconfigured).
+
+The redirect's origin scheme is inherited from `siteUrl` (`parseCanonicalSite(siteUrl).scheme`) — there is no per-locale scheme override in this phase.
+
+### Snapshot-memo warm lifecycle — no cold wrong-language windows
+
+The router's host-aware fast path reads locale settings from a synchronous, DB-free `peek` of the published-snapshot memo (`peekLatestSnapshotForVersion`, `server/publish/publishedSnapshotCache.ts`). A **cold** memo (nothing peeked yet for the current publish version) has no locale settings, so it would resolve every host to the implicit single default locale — on a fully-static, all-Layer-A-hits site, a domain host could then be served the **default locale's** artefacts indefinitely, since nothing else would ever warm the memo. `warmLatestSnapshotMemo(db)` closes this at every point a cold memo could otherwise persist:
+
+- **Boot** — `server/index.ts` calls it once, synchronously, **before** `Bun.serve` starts accepting connections.
+- **Every full publish** — `publishDraftSite` warms immediately after `bumpPublishVersion()`, unconditionally (a rows-less or uploads-less publish still warms).
+- **Every incremental row publish** — `publishDataRowLocked` does the same after its own version bump.
+- **Every serialized version bump** (unpublish, soft-delete, table move) — `bumpPublishVersionSerialized(db)` re-warms after the bump under the publish lock, wired through a `registerPostBumpWarm` registration (`publishState.ts` ↔ `publishedSnapshotCache.ts`) rather than a direct import, which would otherwise close a `repositories/publish → publishedSnapshotCache` import cycle.
+
+The warm is tolerant by design — a failed read is logged and never fatal to boot or a publish; the memo simply self-heals on the next live-render request (the authoritative resolution path always loads the snapshot on a `peek` miss). No runtime path — router, boot, or any of the six retraction call sites — can leave the memo cold indefinitely.
+
+### Domain-aware hrefs — `localeOriginFor`
+
+`src/core/publisher/hreflang.ts` exports one gate every domain-aware href composer branches on:
+
+```ts
+export function localeOriginFor(locale: ResolvedLocale, siteUrl: string | undefined): string | null
+```
+
+Returns `scheme(siteUrl)://<lowercased-domain>` for a **published, SECONDARY** locale with a configured `domain`, when `siteUrl` is a parseable http(s) URL — `null` otherwise (no `domain`, the **default** locale regardless of any `domain` value, or an unparseable/missing `siteUrl`). This is the single source every consumer below reads:
+
+- **hreflang alternates** (`pageAlternateHref` / `rowAlternateHref`) — a domain locale's alternate is `origin + '/' + path` (no `basePath` — the domain serves at its root); everything else is unchanged (`siteUrl + basePath + path`).
+- **`base.locale-switcher` nav** (`buildLocaleNav` / `localeHref`, `src/core/publisher/localeNav.ts`) — relative same-host hrefs by default; the exception is a domain locale, which lives on a different host and so needs an absolute href in either direction:
+  - target is a domain locale → always absolute `scheme://domain + path` (no `basePath`);
+  - target is a prefix/default locale AND the **current render** is on a domain locale's host → absolute `siteUrl + basePath + path` back to the main host (a relative link would resolve against the wrong host and 404 or serve the wrong locale, since the router host-matches the domain locale first);
+  - both target and current locale are on the main host → relative `basePath + path`, byte-identical to prefix-only behavior;
+  - no `siteUrl` configured → everything stays relative (dev/preview-safe fallback), including a current domain locale.
+- **`sitemap.xml`** — see "Per-domain sitemaps" below.
+
+### Per-domain sitemaps
+
+`buildSitemaps(...)` (`server/publish/sitemap.ts`) returns `Sitemap[]` (`{ path, xml }`) instead of a single document:
+
+- **`/sitemap.xml`** (root) lists ONLY main-host URLs — the default locale plus every prefix locale. Domain-locale URLs are excluded.
+- **One `<basePath>/sitemap.xml` per published domain locale** (`localeOriginFor(locale, siteUrl) !== null`), listing only that domain's own absolute URLs (e.g. `example.fr/sitemap.xml` lists only `https://example.fr/...` URLs).
+- Every sitemap — root or per-domain — still carries the FULL reciprocal `<xhtml:link rel="alternate" hreflang>` set across every published locale, computed once per item via the same `buildPageAlternates`/`buildRowAlternates` composers hreflang uses, so `<loc>` and its own alternates can never disagree, and a crawler landing on any one sitemap can discover every locale's URL.
+- A site with no domain locales (prefix-only or single-locale) gets exactly one sitemap, byte-identical to pre-domain-routing output.
+- Served host-aware by `tryServeSitemap` (`server/router.ts`): resolves the request host against `resolveRequestLocale('/sitemap.xml', locales, url.hostname)` and reads `<basePath>/sitemap.xml` for a domain host, `/sitemap.xml` otherwise — read from the same warm snapshot-memo `peek` as the router, so serving a sitemap is DB-free once the memo is warm.
+- Same caveat as before Phase 4: an incremental single-row publish does not refresh any sitemap (root or per-domain) — only the next full publish does.
+
+### Form-CSRF origins for locale domains
+
+A public form published on a locale's own domain (`example.fr`) POSTs same-origin from that host, so its `Origin: https://example.fr` header is neither the platform origin nor any custom domain in the static `PUBLIC_ORIGIN` allowlist. `publicFormOriginAllowed` (`server/forms/handler.ts`) — the gate for `/_instatic/form/challenge` and `/_instatic/form/submit` **only** — additionally accepts an `Origin` whose host is a configured, **published** locale domain:
+
+1. Missing `Origin` → reject (public form posts always come from a browser).
+2. A foreign `sec-fetch-site` value → reject.
+3. `originAllowed(req)` (the existing env-configured allowlist: platform + custom domain) → accept, unchanged.
+4. **New:** `originMatchesPublishedLocaleDomain(origin)` → accept iff the origin's host matches `matchDomainLocale` (the SAME router matcher, reused so the CSRF gate accepts exactly the hosts the public router serves as that locale — never a superset) against a DB-free `peek` of the warm snapshot memo. When `siteUrl` is set and parseable, the origin's scheme must equal the canonical site's scheme; when `siteUrl` is unset, either `http:` or `https:` is accepted (a domain locale without a `siteUrl` can't compose absolute canonical URLs anyway, so scheme-matching against nothing would only reject a legitimately-served host).
+
+This widens **only** the public-form gate. `originAllowed` — the admin/AI CSRF check in `server/auth/security.ts` — is untouched: locale domains never host the admin app, so an `Origin: https://example.fr` on an admin/AI request is still rejected. A cold snapshot memo (the boot-warm window) falls back to the env allowlist only — a transient 403 for a locale-domain form post in that narrow window, closed the instant the boot warm (or first request) lands.
+
+### Operator guidance
+
+- **DNS.** Point each locale's `domain` (an A/AAAA/CNAME record) at this installation before — or shortly after — configuring it in Settings → Languages. Until DNS resolves, requests to that host never reach this server, so the locale is unreachable at its domain (it remains reachable at its prefix path in the meantime).
+- **`siteUrl` is required for the domain-routing pieces that need an absolute URL:** the canonical 301 from the main-host prefix path, hreflang/locale-nav absolute hrefs, and sitemap `<loc>`/scheme composition. A domain locale configured without a `siteUrl` still resolves and serves by host (routing itself doesn't need `siteUrl`), but none of the absolute-URL machinery activates.
+- **`PUBLIC_ORIGIN` is NOT needed for locale-domain form posts** — the public-form CSRF gate accepts published locale domains dynamically from site settings (see above), with no env configuration required. `PUBLIC_ORIGIN` still governs the separate admin/AI CSRF check (`server/auth/security.ts`, `originAllowed`) and is unaffected by anything in this section — see [docs/deployment/README.md](../deployment/README.md).
+- **Dev / no host match.** Any request whose host doesn't match a configured locale `domain` (localhost, a Vite dev server, an unrecognized proxy hostname) falls straight through to path-prefix resolution — `localhost:5173/fr/...` keeps serving the `fr` locale even when `fr` is also configured with a production `domain`. There is no separate "dev mode" switch; it's simply the fallback branch of the same host-match check.
 
 ---
 
@@ -188,7 +272,7 @@ buildRowAlternates({ siteUrl, locales, routeBase, slug, localizations }): Locale
 
 Both are pure functions (no I/O). Rules, shared by both:
 
-- One entry per **published** locale, `hreflang: locale.code`, `href` composed from `siteUrl + locale.basePath + <path>` (page: `pageAlternateHref`; row: `rowAlternateHref`, which joins the table's route base — `buildPageAlternates` has no concept of a table route base, so this is a parallel function, not a wrapper).
+- One entry per **published** locale, `hreflang: locale.code`, `href` composed from `siteUrl + locale.basePath + <path>` (page: `pageAlternateHref`; row: `rowAlternateHref`, which joins the table's route base — `buildPageAlternates` has no concept of a table route base, so this is a parallel function, not a wrapper). **Exception:** a domain locale (`localeOriginFor(locale, siteUrl)` returns an origin — see "Domain routing" → "Domain-aware hrefs") composes `href` as `origin + '/' + <path>` instead — no `basePath`, since the domain serves at its own root.
 - A `fallback: 'hide'` secondary locale only contributes an entry when `hasLocaleTranslation(...)` is true for that item.
 - A trailing `hreflang="x-default"` entry always points at the default locale's URL.
 - Returns `[]` when at most one locale is published — hreflang is noise on a single-language site.
@@ -203,7 +287,7 @@ The `base.locale-switcher` module (`src/modules/base/locale-switcher/`) is the o
 
 - **Caller-resolved data, pure render.** The module reads NOTHING from site settings itself. `buildLocaleNav` (`src/core/publisher/localeNav.ts`) is a pure builder the **server renderer** calls once per render pass — from `renderMergedTemplate` in `server/publish/publicRenderer.ts` — producing `{ current, items: [{ code, label, href, isCurrent }] }`. The result threads through `PublishPageOptions.localeNav` → `RenderConfig.localeNav`, and `renderNode.ts` injects it as `props._resolvedLocaleNav` (the same injection pattern as `_resolvedMediaByKey` / `_resolvedAutoSizes`) for the module's pure `render()` to turn into markup.
 - **Composed from the PRIMARY page/row, never the walked tree.** On a secondary-locale render the page handed to `publishPage` is the **overlaid** document — `localizePage` has already rewritten its `slug` — and on a template render it is the merged template tree. Building URLs from either points the default-locale link at the translated slug (a 404). `buildLocaleNav` therefore takes an explicit target: `{ kind: 'page', page: primaryPage }`, `{ kind: 'row', routeBase, slug, localizations }` (rows mirror `rowAlternateHref` minus the origin), or `{ kind: 'roots' }` (every locale links its root — used for the 404 template).
-- **Relative hrefs, not absolute.** Unlike hreflang metadata (a cross-host SEO signal that needs a full `siteUrl` origin), the switcher is same-host visitor navigation, so each href is `locale.basePath + <path>` — correct with or without a configured `siteUrl`. `index` collapses to the locale root; per-locale slugs come from `localizedPageSlug` / `localizedRowSlug`. Content hidden in a secondary locale (`fallback: 'hide'` + no `hasLocaleTranslation`) links that **locale's root** rather than a per-item URL the router would 404 on, mirroring the hide-rule in `buildPageAlternates`.
+- **Relative hrefs, not absolute — except across a domain-locale host.** Unlike hreflang metadata (a cross-host SEO signal that needs a full `siteUrl` origin), the switcher is same-host visitor navigation, so each href defaults to `locale.basePath + <path>` — correct with or without a configured `siteUrl`. `index` collapses to the locale root; per-locale slugs come from `localizedPageSlug` / `localizedRowSlug`. Content hidden in a secondary locale (`fallback: 'hide'` + no `hasLocaleTranslation`) links that **locale's root** rather than a per-item URL the router would 404 on, mirroring the hide-rule in `buildPageAlternates`. A relative href breaks the moment either side of the link is a domain locale (its own host is different from the page currently being rendered), so `buildLocaleNav` accepts an optional `siteUrl` and switches to absolute hrefs in that case — full cross-host matrix in "Domain routing" → "Domain-aware hrefs".
 - **Clean HTML, zero JS.** `render()` emits `<nav aria-label="Languages">` with one `<a href hreflang lang>` per locale. The current locale renders as a non-link `<span aria-current="true" lang>` (you are already on it). No `<select>` variant exists — a select needs inline JS to navigate on change, which violates the clean-HTML / no-runtime / CSP contract, so links are the only correct no-JS form. There are no authored props.
 - **Empty when there's nothing to switch.** `buildLocaleNav` returns `undefined` (and `render()` emits an empty string) when fewer than two locales are published; the module also renders nothing on surfaces that don't thread `localeNav` (e.g. the agent read surface). The editor's preview overlay, the Content-workspace entry preview, and the Layer C hole-fragment endpoint (`server/handlers/cms/hole.ts`, from the untranslated `foundPage`; template-page holes use the `roots` target since they carry no entry context) all DO thread it; the canvas editor component resolves the same data from the editor store, showing a placeholder strip in the single-locale case so the node stays selectable.
 - Covered by `src/__tests__/publisher/localeSwitcherRender.test.ts` (builder + injection + markup) plus the wiring regressions in `src/__tests__/server/publicRendering.test.ts` (secondary render links the default locale at the primary slug) and `src/__tests__/server/holeRouteHandler.test.ts` (same guarantee inside a fetched hole fragment).
@@ -211,14 +295,14 @@ The `base.locale-switcher` module (`src/modules/base/locale-switcher/`) is the o
 ### `sitemap.xml` — `server/publish/sitemap.ts`
 
 ```ts
-buildSitemapXml({ siteUrl, locales, pages, rows }): string
+buildSitemaps({ siteUrl, locales, pages, rows }): Sitemap[]   // Sitemap = { path, xml }
 ```
 
-Pure, no I/O. One `<url>` per (page or row) × published locale, applying the same `fallback: 'hide'` rule as the bake loops. `pages` must already be pre-filtered to non-template pages by the caller (`isTemplatePage`). Each `<url>` carries the full `<xhtml:link rel="alternate" hreflang="...">` set from `buildPageAlternates`/`buildRowAlternates`; `<loc>` is composed by the exact same `pageAlternateHref`/`rowAlternateHref` functions the alternates use, so `<loc>` and its own alternates can never disagree.
+Pure, no I/O. One `<url>` per (page or row) × published locale, applying the same `fallback: 'hide'` rule as the bake loops. `pages` must already be pre-filtered to non-template pages by the caller (`isTemplatePage`). Each `<url>` carries the full `<xhtml:link rel="alternate" hreflang="...">` set from `buildPageAlternates`/`buildRowAlternates`; `<loc>` is composed by the exact same `pageAlternateHref`/`rowAlternateHref` functions the alternates use, so `<loc>` and its own alternates can never disagree. On a site with one or more **domain** locales the result partitions into a root `/sitemap.xml` (main-host URLs only) plus one `<basePath>/sitemap.xml` per domain locale — see "Domain routing" → "Per-domain sitemaps" for the full partitioning rule. A prefix-only/single-locale site gets exactly one entry, byte-identical to pre-domain-routing output.
 
-`publishSite.ts` bakes `/sitemap.xml` **only when `settings.siteUrl` is set** — the sitemap opts in, it isn't unconditional. It is written inside the same per-artefact try/catch as everything else, so one bad sitemap build never aborts the whole publish; the new slot is simply left without a `/sitemap.xml` until the next successful full publish. **An incremental single-row publish does not refresh `sitemap.xml`** — it only refreshes on the next full publish (documented in `publishSite.ts` and `server/router.ts`).
+`publishSite.ts` bakes every entry `buildSitemaps` returns **only when `settings.siteUrl` is set** — the sitemap opts in, it isn't unconditional. Each is written inside the same per-artefact try/catch as everything else, so one bad sitemap build never aborts the whole publish; the new slot is simply left without that `sitemap.xml` until the next successful full publish. **An incremental single-row publish does not refresh any sitemap** — root or per-domain — it only refreshes on the next full publish (documented in `publishSite.ts` and `server/router.ts`).
 
-Served by `GET /sitemap.xml` (`tryServeSitemap` in `server/router.ts`), read straight off the `current` slot symlink like every other Layer A artefact — `content-type: application/xml; charset=utf-8`, 404 when nothing has baked one.
+Served by `GET /sitemap.xml` (`tryServeSitemap` in `server/router.ts`), host-aware: it resolves the request host against the published locales and reads `<basePath>/sitemap.xml` for a domain host, `/sitemap.xml` otherwise, off the `current` slot symlink like every other Layer A artefact — `content-type: application/xml; charset=utf-8`, 404 when nothing has baked one.
 
 ---
 
@@ -354,7 +438,9 @@ The Site editor's secondary-locale editing mode lives in the store's helpers sea
 
 ### Settings → Languages
 
-`src/admin/modals/Settings/sections/LanguagesSection.tsx` reads/writes `site.settings.localization` through `useSiteSettingsController` (the same uniform settings source General/Publishing use). Per locale row: label + code, a "Default" badge on the default locale, a `Switch` for `published`, a `Select` for `fallback` ("Show primary content" / "Hide untranslated pages"), an `Input` for `pathPrefix` and one for `domain`, and a remove button (hidden on the default row). The default row's Published switch and Path prefix input are `disabled` — `resolveSiteLocales` forces the default locale's effective `published` to `true` and ignores its `pathPrefix`, so those controls would otherwise be silently-ignored writes.
+`src/admin/modals/Settings/sections/LanguagesSection.tsx` reads/writes `site.settings.localization` through `useSiteSettingsController` (the same uniform settings source General/Publishing use). Per locale row: label + code, a "Default" badge on the default locale, a `Switch` for `published`, a `Select` for `fallback` ("Show primary content" / "Hide untranslated pages"), an `Input` for `pathPrefix` and one for `domain`, and a remove button (hidden on the default row). The default row's Published switch, Path prefix input, and Domain input are all `disabled` — `resolveSiteLocales` forces the default locale's effective `published` to `true`, ignores its `pathPrefix`, and every domain-aware composer ignores a default-locale `domain` (see "Domain routing"), so those controls would otherwise be silently-ignored writes.
+
+**Domain field validation** (`validateLocaleDomain`) runs inline on blur, mirroring the existing path-prefix validation: empty is valid (no domain configured); a value with a leading scheme (`https://…`) is rejected with a "enter the bare hostname" hint; a malformed hostname (port, path, spaces) gets a generic format hint; a domain equal to the main site's host (parsed from `siteUrl`) is rejected ("the default locale already lives there"); a domain already used by another locale row is rejected as a duplicate. A validation failure renders an inline `role="alert"` under the field and the value is never persisted — only a value that passes commits, lowercase-normalized. The helper text under a secondary locale's Domain field states the live behavior: served at that domain's root instead of the path prefix, the main site's prefix path 301s there once configured, and the domain's DNS must point at this installation.
 
 The first "Add language" seeds `defaultLocale` from the previously-implicit default (`getDefaultLocaleCode`) as an explicit, editable row alongside the new locale — before that, `localization` may be `undefined` entirely (an implicit single default locale).
 
@@ -412,14 +498,15 @@ These are correct-by-design gaps, not bugs — content still renders, but the lo
 - **Inherited rich-text/body shows blank in the Content workspace.** When a locale inherits a `richText`/body cell, the editor renders empty rather than overlaying the primary text as faint context (plain inputs do show the primary as a placeholder).
 - **The default locale cannot be changed in the UI.** `defaultLocale` is seeded once (`getDefaultLocaleCode`) and not re-editable through the Languages panel — changing it requires a direct settings-document edit. Carried from Phase 1.
 - **AI-assisted translation gaps.** See "AI-assisted translation" → "Known limitations of AI-assisted translation": no per-string diff (re-translate always covers the full surface), SEO/alt-text/media are not auto-translated, other users' open workspaces remain a headless-write hazard until live-sync, and the bulk runner has no per-item retry cap.
+- **A renamed row's redirect record is keyed by primary slug only.** Locale-aware redirects (a translated slug that itself changes) were out of scope for domain routing, same as prefix routing before it — see "Serving a secondary locale's route".
+- **A cold snapshot memo right after a restart is a narrow, self-healing window.** Until `warmLatestSnapshotMemo` completes at boot (before `Bun.serve` starts accepting connections) or a read fails transiently, a domain-locale form POST in that instant falls back to the env `PUBLIC_ORIGIN` allowlist only (a transient 403); the very next request warms the memo. See "Domain routing" → "Snapshot-memo warm lifecycle" and "Form-CSRF origins for locale domains".
 
 ## Roadmap (not built yet)
 
-Locale settings and the row override schema were deliberately shaped to not require breaking changes for these:
+Locale settings and the row override schema were deliberately shaped to not require breaking changes for these. **Phase 4 (domain-per-locale routing) is DONE** — see "Domain routing" for the host-aware router, canonical redirects, domain-aware hreflang/locale-nav hrefs, per-domain sitemaps, and locale-domain form-CSRF acceptance. Remaining:
 
-- **Phase 4 — domain-per-locale routing.** `LocaleConfig.domain` is already stored and shown in the Languages UI, but the router only resolves locale by path prefix; host-based resolution is unimplemented.
 - **`<link rel="canonical">`.** Not emitted yet. Most relevant for `fallback: 'primary'` locales, where the primary content is served at the localized URL (duplicate content) — a per-page canonical would point search engines at the authoritative URL.
-- **Fast-follows** (see "Known limitations"): loop locale-threading, hole-fragment per-entry context, per-locale switcher label, inherited rich-text preview, a default-locale-change UI, and the AI-assisted-translation gaps listed above.
+- **Fast-follows** (see "Known limitations"): loop locale-threading, hole-fragment per-entry context, per-locale switcher label, inherited rich-text preview, a default-locale-change UI, locale-aware redirect records, and the AI-assisted-translation gaps listed above.
 
 ---
 
@@ -440,14 +527,17 @@ Locale settings and the row override schema were deliberately shaped to not requ
   - `src/core/module-engine/translatableProp.ts`, `src/core/data/fields.ts` — `isTranslatableProp` / `isTranslatableDataField`
   - `src/admin/pages/site/store/slices/site/localeGate.ts`, `localeActions.ts` — Site-editor secondary-locale gate + override actions
   - `src/admin/pages/site/canvas/LocaleSwitcher.tsx`, `src/admin/shared/dialogs/LocalizePageDialog/` — canvas switcher + per-locale slug/SEO dialog
-  - `server/publish/localeRouting.ts` — `resolveRequestLocale`
-  - `server/publish/publicRouter.ts` — locale-aware route resolution
+  - `server/publish/localeRouting.ts` — `resolveRequestLocale`, `matchDomainLocale`, `parseCanonicalSite`, `domainLocaleForPrefixRequest`
+  - `server/publish/publicRouter.ts` — locale-aware route resolution, `renderPublicResolution`'s one-resolution-per-request + canonical 301
+  - `server/publish/publishedSnapshotCache.ts` — `warmLatestSnapshotMemo`, `peekLatestSnapshotForVersion`, the boot/publish/retraction warm lifecycle
+  - `server/publish/publishState.ts` — `bumpPublishVersionSerialized`, `registerPostBumpWarm`
   - `server/publish/publishSite.ts`, `server/publish/bakeDataRows.ts`, `server/publish/publishRow.ts` — per-locale bake
-  - `src/core/publisher/hreflang.ts` — `buildPageAlternates`, `buildRowAlternates`
-  - `src/core/publisher/localeNav.ts`, `src/modules/base/locale-switcher/` — `base.locale-switcher` visitor-facing language nav
-  - `server/publish/sitemap.ts` — `buildSitemapXml`
+  - `src/core/publisher/hreflang.ts` — `buildPageAlternates`, `buildRowAlternates`, `localeOriginFor`
+  - `src/core/publisher/localeNav.ts`, `src/modules/base/locale-switcher/` — `base.locale-switcher` visitor-facing language nav, cross-host href matrix
+  - `server/publish/sitemap.ts` — `buildSitemaps`, per-domain sitemap partitioning
   - `server/handlers/cms/hole.ts`, `server/publish/holeRuntime.ts` — locale-aware Layer C
-  - `src/admin/modals/Settings/sections/LanguagesSection.tsx` — Languages settings UI
+  - `server/forms/handler.ts` — `publicFormOriginAllowed`, `originMatchesPublishedLocaleDomain`
+  - `src/admin/modals/Settings/sections/LanguagesSection.tsx` — Languages settings UI, `validateLocaleDomain`
   - `server/ai/structured/runStructured.ts`, `errors.ts` — the one-shot structured call primitive
   - `server/ai/translate/{inventory,engine,target,serverApply,bulkRunner,index}.ts` — the translation engine, endpoint dispatch, and bulk scheduler
   - `server/handlers/cms/translate.ts`, `translateRuns.ts` — the per-target and bulk-run endpoints
@@ -458,9 +548,10 @@ Locale settings and the row override schema were deliberately shaped to not requ
 - Gate tests:
   - `src/__tests__/architecture/migration-parity.test.ts`, `src/__tests__/architecture/db-json-column-naming.test.ts`
   - `src/core/page-tree/__tests__/localize.test.ts`, `src/core/page-tree/__tests__/siteSettings.localization.test.ts`
-  - `server/publish/__tests__/localeRouting.test.ts`, `server/publish/__tests__/sitemap.test.ts`
-  - `src/__tests__/server/publicRouterLocale.test.ts`, `src/__tests__/server/publishStaticArtefact.test.ts`, `src/__tests__/server/publishRowLocaleArtefacts.test.ts`
+  - `server/publish/__tests__/localeRouting.test.ts`, `server/publish/__tests__/sitemap.test.ts`, `server/publish/__tests__/publishedSnapshotCache.test.ts`
+  - `src/__tests__/server/publicRouterLocale.test.ts`, `src/__tests__/server/publicRouterDomain.test.ts`, `src/__tests__/server/publishStaticArtefact.test.ts`, `src/__tests__/server/publishRowLocaleArtefacts.test.ts`
   - `src/core/publisher/__tests__/hreflang.test.ts`, `src/__tests__/publisher/localeSwitcherRender.test.ts`
+  - `src/__tests__/server/publicForms.test.ts` — public-form CSRF locale-domain acceptance
   - `src/__tests__/server/holePlaceholder.test.ts`, `src/__tests__/server/holeRouteHandler.test.ts`
   - `src/core/page-tree/__tests__/translationStatus.test.ts`, `src/core/module-engine/__tests__/translatableProp.test.ts`, `src/core/data/__tests__/fields.test.ts`
   - `src/__tests__/editor-store/localeEditing.test.ts`, `localeCanvasOverlay.test.ts`, `translationStatusBadge.test.ts`

@@ -1,6 +1,10 @@
 import type { DbClient } from '../db/client'
 import type { Static, TSchema } from '@sinclair/typebox'
 import { clientIp, originAllowed } from '../auth/security'
+import { resolveSiteLocales } from '@core/page-tree'
+import { matchDomainLocale, parseCanonicalSite } from '../publish/localeRouting'
+import { peekLatestSnapshotForVersion } from '../publish/publishedSnapshotCache'
+import { getPublishVersion } from '../publish/publishState'
 import {
   RequestBodyTooLargeError,
   badRequest,
@@ -179,12 +183,54 @@ function publicFormRoute(pathname: string): PublicFormRoute | null {
 function publicFormOriginAllowed(req: Request): boolean {
   // Public form posts always come from a browser, so a missing Origin is
   // rejected here (stricter than the admin check, which tolerates curl/SSR).
-  if (!req.headers.get('origin')) return false
+  const rawOrigin = req.headers.get('origin')
+  if (!rawOrigin) return false
+  // A foreign-site fetch-metadata signal rejects regardless of which origin
+  // allowance path we take below — apply it up front.
+  const fetchSite = req.headers.get('sec-fetch-site')
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') return false
   // Same CSRF origin check as the admin/AI handlers — honours the full
   // configured public-origin allowlist (platform + custom domain).
-  if (!originAllowed(req)) return false
-  const fetchSite = req.headers.get('sec-fetch-site')
-  return !fetchSite || fetchSite === 'same-origin' || fetchSite === 'none'
+  if (originAllowed(req)) return true
+  // A form published on a locale's own domain (example.fr) POSTs same-origin
+  // from that host, so its Origin is neither the platform nor the custom domain
+  // in the env allowlist. Accept it iff the host is a configured PUBLISHED
+  // locale domain. This ONLY widens the public-form gate — the admin/AI
+  // `originAllowed` path above is unchanged (locale domains never host admin).
+  return originMatchesPublishedLocaleDomain(rawOrigin)
+}
+
+/**
+ * True when `rawOrigin` targets a configured, published locale domain in the
+ * current published settings — read DB-free from the publish-version-memoized
+ * snapshot (`peekLatestSnapshotForVersion`, warmed at boot/publish by P4-2), so
+ * this adds no per-request query.
+ *
+ * Cold memo → `undefined` → env allowlist only (the caller already ran it):
+ * a transient form 403 in the window right after a restart, before the boot
+ * warm lands. Scheme rule: when `siteUrl` is set and parseable the Origin's
+ * scheme must equal the canonical site's (no per-locale scheme override yet);
+ * when `siteUrl` is unset we accept http or https — a domain locale without a
+ * `siteUrl` can't compose absolute canonical URLs anyway, so matching a scheme
+ * against nothing would only reject a legitimately-served host. Host matching is
+ * delegated to `matchDomainLocale`, the same helper the public router resolves
+ * with, so the gate accepts exactly the hosts the router serves as that locale.
+ */
+function originMatchesPublishedLocaleDomain(rawOrigin: string): boolean {
+  let originUrl: URL
+  try {
+    originUrl = new URL(rawOrigin)
+  } catch {
+    return false
+  }
+  const snapshot = peekLatestSnapshotForVersion(getPublishVersion())
+  if (!snapshot) return false
+  const settings = snapshot.site.settings
+  const locale = matchDomainLocale(originUrl.host, resolveSiteLocales(settings))
+  if (!locale) return false
+  const canonical = parseCanonicalSite(settings.siteUrl)
+  if (canonical) return originUrl.protocol === canonical.scheme
+  return originUrl.protocol === 'https:' || originUrl.protocol === 'http:'
 }
 
 function rateLimited(retryAfterMs: number): Response {
