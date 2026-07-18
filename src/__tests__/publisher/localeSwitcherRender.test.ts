@@ -21,7 +21,7 @@ import { makeRegistry, makePage, makeSite, makeAccumulators } from './helpers'
 const registry = makeRegistry({ 'base.locale-switcher': LocaleSwitcherModule })
 
 function localization(
-  locales: Array<{ code: string; label: string; published?: boolean; fallback?: 'primary' | 'hide' }>,
+  locales: Array<{ code: string; label: string; published?: boolean; fallback?: 'primary' | 'hide'; domain?: string }>,
 ): SiteSettings['localization'] {
   return {
     defaultLocale: locales[0]!.code,
@@ -30,6 +30,7 @@ function localization(
       label: l.label,
       published: l.published ?? true,
       fallback: l.fallback ?? 'primary',
+      ...(l.domain ? { domain: l.domain } : {}),
     })),
   }
 }
@@ -246,5 +247,59 @@ describe('buildLocaleNav — row and roots targets', () => {
   it('roots target links every locale root (404 template)', () => {
     const nav = buildLocaleNav({ settings, localeCode: 'de', target: { kind: 'roots' } })
     expect(hrefs(nav)).toEqual({ en: '/', de: '/de/' })
+  })
+})
+
+describe('buildLocaleNav — domain locale hrefs (absolute vs prefix-relative)', () => {
+  const domainSettings = settingsWith(localization([
+    { code: 'en', label: 'English' },
+    { code: 'de', label: 'Deutsch', domain: 'example.de' },
+  ]))
+  const page = switcherPage({ slug: 'about' })
+
+  function hrefs(nav: ResolvedLocaleNav | undefined): Record<string, string> {
+    return Object.fromEntries((nav?.items ?? []).map((i) => [i.code, i.href]))
+  }
+
+  it('with siteUrl → domain locale link is absolute at its host root, prefix locale stays relative', () => {
+    const nav = buildLocaleNav({
+      settings: domainSettings,
+      target: { kind: 'page', page },
+      siteUrl: 'https://example.com',
+    })
+    expect(hrefs(nav)).toEqual({ en: '/about', de: 'https://example.de/about' })
+  })
+
+  it('domain index page collapses to the absolute domain root', () => {
+    const nav = buildLocaleNav({
+      settings: domainSettings,
+      target: { kind: 'page', page: switcherPage({ slug: 'index' }) },
+      siteUrl: 'https://example.com',
+    })
+    expect(hrefs(nav)).toEqual({ en: '/', de: 'https://example.de/' })
+  })
+
+  it('domain row link drops the basePath and serves routeBase at the domain root', () => {
+    const nav = buildLocaleNav({
+      settings: domainSettings,
+      target: { kind: 'row', routeBase: '/posts', slug: 'hello' },
+      siteUrl: 'https://example.com',
+    })
+    expect(hrefs(nav)).toEqual({ en: '/posts/hello', de: 'https://example.de/posts/hello' })
+  })
+
+  it('WITHOUT siteUrl (preview / dev) → domain locale keeps a prefix-relative href', () => {
+    const nav = buildLocaleNav({ settings: domainSettings, target: { kind: 'page', page } })
+    expect(hrefs(nav)).toEqual({ en: '/about', de: '/de/about' })
+  })
+
+  it('renders the absolute domain href in the switcher <a>, current <span> unaffected', () => {
+    const settings = domainSettings
+    const localeNav = buildLocaleNav({ settings, target: { kind: 'page', page }, siteUrl: 'https://example.com' })
+    const site = makeSite({ settings })
+    const config: RenderConfig = { page, site, registry, breakpointId: undefined, localeNav }
+    const html = renderNode('root', config, makeAccumulators())
+    expect(html).toContain('<span aria-current="true" lang="en">English</span>')
+    expect(html).toContain('<a href="https://example.de/about" hreflang="de" lang="de">Deutsch</a>')
   })
 })

@@ -16,11 +16,22 @@
  * link pointing at the translated slug, a 404). URL composition always starts
  * from the primary page / row the caller passes as `target`.
  *
- * Hrefs are RELATIVE (`basePath + '/' + slug`), unlike the ABSOLUTE
+ * Hrefs are RELATIVE (`basePath + '/' + slug`) by default, unlike the ABSOLUTE
  * `hreflang` alternates in hreflang.ts. hreflang metadata is a cross-host SEO
  * signal that needs a full origin; the switcher is same-host visitor
  * navigation, where a relative path is both correct and independent of a
  * configured `siteUrl`.
+ *
+ * The ONE exception is a locale served on its own `domain` (Phase-4 domain
+ * routing): a visitor on `example.com` who picks the French locale must cross
+ * to `example.fr`, so a relative path cannot express the switch. When the
+ * caller threads a `siteUrl` (published render), a domain locale therefore gets
+ * an ABSOLUTE `scheme://domain + path` href (scheme from `siteUrl`, NO
+ * basePath — the domain serves at its root; see `localeOriginFor`). Callers
+ * that CANNOT cross hosts safely — the editor preview and entry preview — pass
+ * `siteUrl: undefined` on purpose, keeping every link prefix-relative and
+ * dev-safe. The current-locale `<span>` is a non-link and is unaffected either
+ * way.
  */
 import type { Page, ResolvedLocale, RowLocalizations, SiteSettings } from '@core/page-tree'
 import {
@@ -30,6 +41,7 @@ import {
   resolveSiteLocales,
 } from '@core/page-tree'
 import { normalizeRouteBase } from '@core/templates/templateMatching'
+import { localeOriginFor } from './hreflang'
 
 export interface ResolvedLocaleNavItem {
   /** BCP-47 locale code (also used for `hreflang` / `lang`). */
@@ -75,9 +87,16 @@ function isHiddenIn(locale: ResolvedLocale, localizations: RowLocalizations | un
   return !locale.isDefault && locale.fallback === 'hide' && !hasLocaleTranslation(localizations, locale.code)
 }
 
-/** The target's relative URL under `locale`. */
-function localeHref(locale: ResolvedLocale, target: LocaleNavTarget): string {
-  const root = `${locale.basePath}/`
+/**
+ * The target's URL under `locale`. Prefix-relative (`basePath + …`) by default;
+ * ABSOLUTE (`origin + …`, no basePath) for a domain locale when a `siteUrl` is
+ * threaded — see the module docstring and `localeOriginFor`.
+ */
+function localeHref(locale: ResolvedLocale, target: LocaleNavTarget, siteUrl: string | undefined): string {
+  // Domain locale with a siteUrl → its own origin at root; otherwise the
+  // relative prefix (`''` for the default locale, `/<prefix>` for a secondary).
+  const prefix = localeOriginFor(locale, siteUrl) ?? locale.basePath
+  const root = `${prefix}/`
   switch (target.kind) {
     case 'page': {
       if (isHiddenIn(locale, target.page.localizations)) return root
@@ -88,7 +107,7 @@ function localeHref(locale: ResolvedLocale, target: LocaleNavTarget): string {
       if (isHiddenIn(locale, target.localizations)) return root
       const normalizedBase = normalizeRouteBase(target.routeBase)
       const slug = localizedRowSlug(target.slug, target.localizations, locale.code, locale.isDefault)
-      return `${locale.basePath}${normalizedBase === '/' ? '' : normalizedBase}/${slug}`
+      return `${prefix}${normalizedBase === '/' ? '' : normalizedBase}/${slug}`
     }
     case 'roots':
       return root
@@ -102,11 +121,17 @@ function localeHref(locale: ResolvedLocale, target: LocaleNavTarget): string {
  *
  * `localeCode` is the locale of the render pass; `undefined` means the
  * default locale (mirroring `RenderConfig.localeCode`).
+ *
+ * `siteUrl` gates absolute domain-locale hrefs: pass `settings.siteUrl` from a
+ * published render so a domain locale links across to its own host; pass
+ * `undefined` from the editor/entry preview to keep every link prefix-relative
+ * (dev-safe — see the module docstring).
  */
 export function buildLocaleNav(input: {
   settings: SiteSettings
   localeCode?: string
   target: LocaleNavTarget
+  siteUrl?: string
 }): ResolvedLocaleNav | undefined {
   const locales = resolveSiteLocales(input.settings).filter((l) => l.published)
   if (locales.length < 2) return undefined
@@ -116,7 +141,7 @@ export function buildLocaleNav(input: {
   const items: ResolvedLocaleNavItem[] = locales.map((locale) => ({
     code: locale.code,
     label: locale.label,
-    href: localeHref(locale, input.target),
+    href: localeHref(locale, input.target, input.siteUrl),
     isCurrent: locale.code === currentCode,
   }))
 

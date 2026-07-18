@@ -72,7 +72,9 @@ export function PreviewOverlay() {
     // Language-switcher preview fidelity: hrefs derive from the PRIMARY page
     // (the correct nav target); `localeCode` marks which entry is current so
     // the switcher highlights the previewed locale. Template pages have no
-    // fixed URL of their own — the switcher stays empty there.
+    // fixed URL of their own — the switcher stays empty there. No `siteUrl` on
+    // purpose: the in-editor preview must stay same-origin, so a domain locale
+    // keeps a prefix-relative href rather than pointing at its live host.
     localeNav: isTemplatePage(activePage)
       ? undefined
       : buildLocaleNav({

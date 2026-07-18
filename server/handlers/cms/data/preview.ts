@@ -124,6 +124,8 @@ export async function handleRowPreview(
     loopEndpointBaseUrl: LOOP_ENDPOINT_BASE_URL,
     // Language-switcher preview fidelity — same row-target composition as the
     // live renderer (default locale; entry preview has no locale threading).
+    // No `siteUrl` on purpose: a preview must stay same-origin, so domain
+    // locales keep prefix-relative hrefs instead of pointing at a live host.
     localeNav: buildLocaleNav({
       settings: snapshot.site.settings,
       target: {
