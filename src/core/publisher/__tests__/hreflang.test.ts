@@ -36,6 +36,14 @@ describe('localeOriginFor', () => {
     const defaultWithDomain: ResolvedLocale = { ...locales[0], domain: 'example.de' }
     expect(localeOriginFor(defaultWithDomain, 'https://example.com')).toBeNull()
   })
+  test('unpublished secondary locale with a configured domain → null', () => {
+    // Doc contract: the origin only applies to a PUBLISHED secondary locale.
+    // An unpublished locale is never routed, baked, or listed, so it must
+    // never get a domain origin either — even though it still carries a
+    // `domain` value in storage.
+    const unpublished: ResolvedLocale = { ...domainFr, published: false }
+    expect(localeOriginFor(unpublished, 'https://example.com')).toBeNull()
+  })
   test('missing siteUrl → null', () => {
     expect(localeOriginFor(domainFr, undefined)).toBeNull()
   })

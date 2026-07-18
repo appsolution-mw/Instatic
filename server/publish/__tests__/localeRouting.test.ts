@@ -45,6 +45,12 @@ describe('resolveRequestLocale', () => {
     expect(resolveRequestLocale('/about', domainLocales, 'EXAMPLE.FR').locale).toBe(frDomain)
     expect(resolveRequestLocale('/about', domainLocales, 'Example.FR:8443').locale).toBe(frDomain)
   })
+  test('a trailing-dot absolute-FQDN host still matches (example.fr.)', () => {
+    // `example.fr.` is the absolute-FQDN form of `example.fr` — same host,
+    // byte-different string. Strip the single trailing dot before comparing.
+    expect(resolveRequestLocale('/about', domainLocales, 'example.fr.').locale).toBe(frDomain)
+    expect(resolveRequestLocale('/about', domainLocales, 'EXAMPLE.FR.:8443').locale).toBe(frDomain)
+  })
   test('unpublished domain locale is ignored → falls through to prefix scan', () => {
     // it is unpublished, so its host does not short-circuit and its /it prefix does not match either.
     expect(resolveRequestLocale('/it/about', domainLocales, 'example.it')).toEqual({ locale: de, innerPath: '/it/about' })

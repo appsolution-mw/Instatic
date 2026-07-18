@@ -16,12 +16,15 @@ export interface LocaleAlternate {
 }
 
 /**
- * The absolute origin (`scheme://domain`) a SECONDARY locale with a configured
- * `domain` serves from, or `null` when domain routing does not apply:
+ * The absolute origin (`scheme://domain`) a PUBLISHED SECONDARY locale with a
+ * configured `domain` serves from, or `null` when domain routing does not
+ * apply:
  *
  *   - the locale is the DEFAULT locale — it IS the main site and always serves
  *     at `siteUrl`'s own root, so any `domain` configured on it is ignored this
  *     phase (there is no per-default-locale host override);
+ *   - the locale is not published — an unpublished locale is never routed,
+ *     baked, or listed, so it never gets a domain origin either;
  *   - the locale carries no `domain` (a plain prefix locale);
  *   - `siteUrl` is unset or not a parseable http(s) URL — with no canonical
  *     origin there is no scheme to inherit, so URLs stay prefix-relative
@@ -40,7 +43,7 @@ export interface LocaleAlternate {
  * shared.
  */
 export function localeOriginFor(locale: ResolvedLocale, siteUrl: string | undefined): string | null {
-  if (locale.isDefault || !locale.domain || !siteUrl) return null
+  if (locale.isDefault || !locale.published || !locale.domain || !siteUrl) return null
   let protocol: string
   try {
     const url = new URL(siteUrl)

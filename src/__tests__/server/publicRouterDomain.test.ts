@@ -232,6 +232,22 @@ describe('domain-locale routing — canonical 301', () => {
     expect(res?.status).toBe(200)
     expect(await res!.text()).toContain('À propos FR')
   })
+
+  it('a mixed-case stored domain is lowercased in the redirect Location', async () => {
+    // The persisted `locale.domain` is not guaranteed lowercase (every other
+    // composer — localeOriginFor, matchDomainLocale — normalizes at its own
+    // use site rather than trusting storage). The 301 compose site must do
+    // the same instead of echoing the raw stored casing into the Location
+    // header.
+    const snapshot = makeDomainSnapshot('https://example.com')
+    const fr = snapshot.site.settings.localization!.locales.find((l) => l.code === 'fr')!
+    fr.domain = 'Example.FR'
+    const db = makeDomainDb(snapshot)
+    await warmMemo(db)
+    const res = await renderPublicResolution(db, new URL('http://example.com/fr/about?ref=1'))
+    expect(res?.status).toBe(301)
+    expect(res?.headers.get('location')).toBe('https://example.fr/about?ref=1')
+  })
 })
 
 describe('domain-locale routing — Layer A artefact + 404', () => {

@@ -21,9 +21,15 @@
  */
 import type { ResolvedLocale } from '@core/page-tree'
 
-/** Lowercase a request host and drop any `:port` suffix. */
+/**
+ * Lowercase a request host, drop any `:port` suffix, and drop a single
+ * trailing `.` — the absolute-FQDN form (`example.fr.`) is byte-different
+ * from `example.fr` but names the same host, and browsers/clients can send
+ * either. IPv6 literals (`[::1]`) are left as-is; that normalization is a
+ * separate, ledgered follow-up.
+ */
 function normalizeHost(host: string): string {
-  return host.trim().toLowerCase().replace(/:.*$/, '')
+  return host.trim().toLowerCase().replace(/:.*$/, '').replace(/\.$/, '')
 }
 
 /**

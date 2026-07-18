@@ -518,7 +518,7 @@ export async function renderPublicResolution(
     // Non-null by construction: `domainLocaleForPrefixRequest` only fires when
     // it parsed the same siteUrl to a canonical host.
     const { scheme } = parseCanonicalSite(peeked?.site.settings.siteUrl)!
-    const location = `${scheme}//${canonical.locale.domain}${canonical.innerPath}${url.search}`
+    const location = `${scheme}//${canonical.locale.domain!.trim().toLowerCase()}${canonical.innerPath}${url.search}`
     return new Response(null, { status: 301, headers: { location } })
   }
 
