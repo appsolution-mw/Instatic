@@ -9,9 +9,11 @@
  * lets the next tick skip it.
  *
  * Coverage: start → ticks → complete with counts, cancel between items, per-item
- * failure continues then fails on a stall, external pending-set growth mid-tick
- * (stays running), a self-healing transient failure (completes with a cleared
- * error), and not-configured fast-fail.
+ * failure continues then fails once only the failing items remain, external
+ * pending-set growth mid-tick (stays running), the poison-batch guarantee (a
+ * failing enumeration head never starves the tail — every item is attempted
+ * once per run via the skip set), cross-run self-heal of a transient failure
+ * (skipped this run, translated by a later run), and not-configured fast-fail.
  */
 import { describe, expect, it, afterEach, beforeEach } from 'bun:test'
 import { createSqliteClient } from '../../../server/db/sqlite'
@@ -316,11 +318,58 @@ describe('bulk translation runner — external pending-set growth', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Transient failure that self-heals
+// Poison-batch guarantee — a failing enumeration head must not starve the tail
+// ---------------------------------------------------------------------------
+
+describe('bulk translation runner — poison batch', () => {
+  it('translates the good tail even when the enumeration head is all poison, then fails with failed = poison count', async () => {
+    // 4 deterministically-failing items FIRST (the stable enumeration head that
+    // fills the first batch), then 6 good ones. The skip set guarantees the good
+    // tail is still attempted instead of being starved by the poison head.
+    for (let i = 0; i < 4; i++) await seedPage(db, 'POISON')
+    for (let i = 0; i < 6; i++) await seedPage(db, 'Hello')
+    await setSiteDefault(db)
+
+    const total = await countPendingTranslationItems(db, 'de', 'all')
+    expect(total).toBe(10)
+    const run = await startRun(db, total)
+
+    installFetch((body) => (body.includes('POISON') ? 'FAIL' : { items: [{ id: 'node:h1:text', text: 'Hallo' }] }))
+
+    await runToCompletion(db, run.id)
+
+    const state = await getTranslationRun(db, run.id)
+    expect(state?.status).toBe('failed')
+    expect(state?.done).toBe(6) // all 6 good pages translated despite the poison head
+    expect(state?.failed).toBe(4) // only the 4 poison pages counted as failed
+    // The good pages really were written; the poison ones were not.
+    expect((await getDataRow(db, 'page-4'))?.localizations?.de).toBeDefined()
+    expect((await getDataRow(db, 'page-0'))?.localizations).toBeUndefined()
+  })
+
+  it('fails the whole run when every item is poison', async () => {
+    for (let i = 0; i < 5; i++) await seedPage(db, 'POISON')
+    await setSiteDefault(db)
+
+    const total = await countPendingTranslationItems(db, 'de', 'all')
+    const run = await startRun(db, total)
+    installFetch(() => 'FAIL')
+
+    await runToCompletion(db, run.id)
+
+    const state = await getTranslationRun(db, run.id)
+    expect(state?.status).toBe('failed')
+    expect(state?.done).toBe(0)
+    expect(state?.failed).toBe(5)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Transient failure — skipped this run, self-heals across runs
 // ---------------------------------------------------------------------------
 
 describe('bulk translation runner — transient failure', () => {
-  it('records the error while running, then completes with a NULL error once it self-heals', async () => {
+  it('does not retry a transient failure within the same run, but a later run self-heals it', async () => {
     await seedPage(db, 'Hello')
     await seedPage(db, 'FLAKY') // fails on the first provider call only
     await setSiteDefault(db)
@@ -338,20 +387,30 @@ describe('bulk translation runner — transient failure', () => {
       return { items: [{ id: 'node:h1:text', text: 'Hallo' }] }
     })
 
-    // Tick 1: the good page succeeds, the flaky one records the run's error.
-    await tickBulkTranslation(db)
-    const mid = await getTranslationRun(db, run.id)
-    expect(mid?.status).toBe('running')
-    expect(mid?.done).toBe(1)
-    expect(mid?.error).toBeString()
+    // The good page succeeds; the flaky one errors ONCE and is added to the run's
+    // in-memory skip set — NOT retried this run — so the run fails with the flaky
+    // page counted. (Trading within-run retry for the poison-batch guarantee.)
+    await runToCompletion(db, run.id)
+    const failed = await getTranslationRun(db, run.id)
+    expect(failed?.status).toBe('failed')
+    expect(failed?.done).toBe(1)
+    expect(failed?.failed).toBe(1)
+    expect(failed?.error).toBeString()
+    expect((await getDataRow(db, 'page-1'))?.localizations).toBeUndefined()
 
-    // Tick 2: the flaky page succeeds → completed, stale error CLEARED.
-    await tickBulkTranslation(db)
-    const final = await getTranslationRun(db, run.id)
-    expect(final?.status).toBe('completed')
-    expect(final?.done).toBe(2)
-    expect(final?.failed).toBe(0)
-    expect(final?.error).toBeNull()
+    // A SECOND run starts with a fresh (empty) skip set; the flake has cleared, so
+    // the flaky page now translates and the run completes — cross-run self-heal.
+    const total2 = await countPendingTranslationItems(db, 'de', 'all')
+    expect(total2).toBe(1)
+    const run2 = await createTranslationRun(db, { id: 'r2', locale: 'de', mode: 'all', total: total2, createdByUserId: 'u_op' })
+    if (!run2) throw new Error('unexpected lost start race in test')
+    await runToCompletion(db, run2.id)
+    const done = await getTranslationRun(db, run2.id)
+    expect(done?.status).toBe('completed')
+    expect(done?.done).toBe(1)
+    expect(done?.failed).toBe(0)
+    expect(done?.error).toBeNull()
+    expect((await getDataRow(db, 'page-1'))?.localizations?.de).toBeDefined()
   })
 })
 
